@@ -64,7 +64,7 @@ export const api = {
   usage: (days: number) => get<UsageRow[]>(`/api/usage?days=${days}`),
   agents: () => get<AgentInfo[]>("/api/agents"),
   settings: () => get<Settings>("/api/settings"),
-  setNotifications: (change: Partial<Pick<NotificationSettings, "enabled" | "on_finish">>) => post<NotificationSettings>("/api/notifications", change),
+  setNotifications: (change: Partial<Pick<NotificationSettings, "enabled" | "on_finish" | "context_alert">>) => post<NotificationSettings>("/api/notifications", change),
   testNotification: () => post<{ ok: boolean }>("/api/notifications/test"),
   approvals: () => get<PendingApproval[]>("/api/approvals"),
   /** Answer a waiting permission prompt. `rule`: index of a suggested rule to remember. */

@@ -4,7 +4,7 @@ import { Activity, ArrowRight, Bell, BellOff, Coins, FilePen, FolderGit2, GitBra
 import { api, keys } from "../api";
 import type { ActivityRow, AgentEvent, Attention, Session } from "../types";
 import { agentInfo, basename, compact, displayStatus, isActive, localDay, relTime, sessionTitle, SEVERITY_RANK, sortAgents } from "../format";
-import { eventHref, useNow } from "../hooks";
+import { alertHref, useNow } from "../hooks";
 import { BarList, Heatmap, Legend, Sparkline, StackedColumns, type Column, type Series } from "../components/charts";
 import { AgentDot, AgentMark, Button, Card, CardHeader, ContextRing, cx, Empty, Segmented, SeverityIcon, Skeleton, Stat, StatusPill, Tag } from "../components/ui";
 import { KindIcon } from "../components/EventView";
@@ -251,7 +251,7 @@ function AttentionList({ items, sessions, now }: { items: Attention[]; sessions:
         const s = sessions.get(x.session_id);
         return (
           <li key={x.id}>
-            <a href={eventHref(x.session_id, x.event_id)} title="Go to this step in the session" className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-hover">
+            <a href={alertHref(x)} title="Go to this step in the session" className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-hover">
               <SeverityIcon severity={x.severity} className="size-4 mt-px" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium text-fg truncate">{x.title}</span>

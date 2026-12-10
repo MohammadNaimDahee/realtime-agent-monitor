@@ -1,4 +1,4 @@
-import { eventHref } from "../hooks";
+import { alertHref } from "../hooks";
 import { X } from "lucide-react";
 import { dropToast, useToasts } from "../toast";
 import { agentInfo, SEVERITY_STYLE } from "../format";
@@ -16,7 +16,7 @@ export function Toaster({ onOpen }: { onOpen: (sessionId: string) => void }) {
             type="button"
             className="flex w-full items-start gap-3 py-3 pl-4 pr-9 text-left"
             onClick={() => {
-              if (t.eventId) location.hash = eventHref(t.sessionId, t.eventId);
+              if (t.eventId) location.hash = alertHref({ session_id: t.sessionId, event_id: t.eventId, rule_id: t.ruleId ?? "" });
               else onOpen(t.sessionId);
               dropToast(t.id);
             }}

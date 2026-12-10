@@ -170,3 +170,7 @@ export function useTheme(): [Theme, (t: Theme) => void] {
 
 /** Link to one step of a session, opened in its Full activity timeline. */
 export const eventHref = (sessionId: string, eventId: string) => href({ view: "sessions", session: sessionId, tab: "activity", event: eventId });
+
+/** Where an alert leads: its step, or the session itself for session-wide alerts. */
+export const alertHref = (a: { session_id: string; event_id: string; rule_id: string }) =>
+  a.rule_id === "context.large" ? href({ view: "sessions", session: a.session_id }) : eventHref(a.session_id, a.event_id);

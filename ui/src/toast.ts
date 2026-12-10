@@ -10,6 +10,7 @@ export interface Toast {
   sessionId: string;
   /** The step behind the alert; clicking the toast jumps to it. */
   eventId?: string;
+  ruleId?: string;
 }
 
 let toasts: Toast[] = [];

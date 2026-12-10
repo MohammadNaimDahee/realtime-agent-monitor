@@ -4,7 +4,7 @@ import { ArrowUpRight, BellOff, Check, RotateCcw, X } from "lucide-react";
 import { api, keys } from "../api";
 import type { Attention, Severity } from "../types";
 import { absTime, relTime, sessionTitle, SEVERITY_RANK, SEVERITY_STYLE } from "../format";
-import { eventHref, useHotkeys, useNow } from "../hooks";
+import { alertHref, useHotkeys, useNow } from "../hooks";
 import { AlertExpand, ExpandChevron, useExpanded } from "../components/AlertItem";
 import { ApprovalList, usePendingApprovals } from "../components/Approvals";
 import { AgentMark, Button, Card, cx, Empty, Kbd, Segmented, SeverityBadge, SeverityIcon, Skeleton } from "../components/ui";
@@ -60,7 +60,7 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
     j: () => setCursor((c) => Math.min(sorted.length - 1, c + 1)),
     k: () => setCursor((c) => Math.max(0, c - 1)),
     Enter: () => cur && expanded.toggle(cur.id),
-    g: () => cur && (location.hash = eventHref(cur.session_id, cur.event_id)),
+    g: () => cur && (location.hash = alertHref(cur)),
     o: () => cur && onOpen(cur.session_id),
     e: () => cur && cur.status === "open" && act.mutate({ id: cur.id, action: "dismiss" }),
     r: () => cur && cur.status === "open" && act.mutate({ id: cur.id, action: "resolve" }),

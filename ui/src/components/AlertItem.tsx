@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronRight, ListTree, RotateCcw, X } from "lucide-react";
 import type { Attention } from "../types";
-import { eventHref } from "../hooks";
+import { alertHref } from "../hooks";
 import { EventDetail } from "./EventView";
-import { cx } from "./ui";
+import { CopyButton, cx } from "./ui";
 
 /**
  * One alert's actions plus, when expanded, the full step behind it: the whole command with its
@@ -12,8 +12,25 @@ import { cx } from "./ui";
 export function AlertExpand({ a, onAct, compact = false }: { a: Attention; onAct?: (action: "resolve" | "dismiss" | "reopen") => void; compact?: boolean }) {
   return (
     <div className={cx("mt-2 space-y-2", compact && "mt-1.5")}>
-      <EventDetail id={a.event_id} className="px-0 pb-0" />
+      {a.rule_id === "context.large" ? <CompactHelp a={a} /> : <EventDetail id={a.event_id} className="px-0 pb-0" />}
       <AlertActions a={a} onAct={onAct} />
+    </div>
+  );
+}
+
+/** What to do about a large context: run /compact in that session. */
+function CompactHelp({ a }: { a: Attention }) {
+  return (
+    <div className="space-y-2 rounded-md border border-line bg-panel px-3 py-2.5 text-xs text-fg-2">
+      <p>{a.detail}</p>
+      <p>
+        In the session's terminal, type <code className="rounded bg-sunken px-1 font-mono text-fg">/compact</code>. You can tell it what to keep, for example{" "}
+        <code className="rounded bg-sunken px-1 font-mono text-fg">/compact keep the plan and open TODOs</code>. Best done between tasks, not in the middle of one. This clears by itself once the session has compacted.
+      </p>
+      <div className="flex items-center gap-1.5">
+        <code className="rounded-md bg-sunken px-2 py-1 font-mono text-[12px] text-fg ring-1 ring-line">/compact</code>
+        <CopyButton text="/compact" label="Copy /compact" />
+      </div>
     </div>
   );
 }
@@ -21,7 +38,7 @@ export function AlertExpand({ a, onAct, compact = false }: { a: Attention; onAct
 export function AlertActions({ a, onAct }: { a: Attention; onAct?: (action: "resolve" | "dismiss" | "reopen") => void }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <ActionLink href={eventHref(a.session_id, a.event_id)} icon={<ListTree className="size-3.5" />}>
+      <ActionLink href={alertHref(a)} icon={<ListTree className="size-3.5" />}>
         Show in session
       </ActionLink>
       {onAct &&

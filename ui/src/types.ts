@@ -286,6 +286,9 @@ export interface NotificationSettings {
   disabled_by_flag: boolean;
   /** Desktop notifications exist on this OS (macOS, Linux today). */
   supported: boolean;
+  /** "Run /compact" reminder threshold in tokens (0: off). */
+  context_alert: number;
+  context_choices: number[];
 }
 
 /** Settings → Approvals: answering permission prompts from the dashboard. */

@@ -164,7 +164,9 @@ impl AppState {
         let prefs = self.notify_prefs();
         self.notify_allowed
             && prefs.enabled
-            && (a.severity >= Severity::High || (prefs.on_finish && a.rule_id == FINISHED_RULE))
+            && (a.severity >= Severity::High
+                || (prefs.on_finish && a.rule_id == FINISHED_RULE)
+                || a.rule_id == fleetperch_core::store::CONTEXT_RULE)
     }
 
     fn maybe_notify(&self, a: &fleetperch_core::Attention) {
@@ -704,7 +706,10 @@ impl Default for NotifyPrefs {
 
 fn notifications_json(st: &AppState) -> Value {
     let p = st.notify_prefs();
+    let context_alert = lock(&st.store).context_alert();
     json!({
+        "context_alert": context_alert,
+        "context_choices": CONTEXT_CHOICES,
         "enabled": p.enabled,
         "on_finish": p.on_finish,
         // Started with --no-notify: the switches are saved but nothing is shown.
@@ -717,7 +722,12 @@ fn notifications_json(st: &AppState) -> Value {
 struct NotifyChange {
     enabled: Option<bool>,
     on_finish: Option<bool>,
+    /// "Run /compact" threshold in tokens; 0 turns it off.
+    context_alert: Option<i64>,
 }
+
+/// Thresholds offered for the "run /compact" reminder (0: off).
+const CONTEXT_CHOICES: &[i64] = &[0, 150_000, 200_000, 250_000, 300_000];
 
 /// Turn desktop notifications on or off, and choose whether "finished" notifies.
 async fn set_notifications(State(st): State<Shared>, body: Bytes) -> ApiResult {
@@ -730,6 +740,12 @@ async fn set_notifications(State(st): State<Shared>, body: Bytes) -> ApiResult {
     }
     if let Some(v) = c.on_finish {
         next.on_finish = v;
+    }
+    if let Some(v) = c.context_alert {
+        if !CONTEXT_CHOICES.contains(&v) {
+            return Ok(StatusCode::BAD_REQUEST.into_response());
+        }
+        with_store(&st, move |s| s.set_context_alert(v)).await?;
     }
     with_store(&st, move |s| s.set_setting(NOTIFY_KEY, &next)).await?;
     *st.notify_prefs.write().unwrap_or_else(|e| e.into_inner()) = next;

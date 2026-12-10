@@ -112,7 +112,16 @@ pub struct Store {
     conn: Connection,
     rules: RulesEngine,
     scope: Scope,
+    /// Raise "run /compact" when a live session's context passes this many tokens (0: off).
+    context_alert: i64,
 }
+
+/// Settings key for [`Store::context_alert`].
+pub const CONTEXT_ALERT_KEY: &str = "context.alert";
+/// Default "run /compact" threshold, in tokens.
+pub const CONTEXT_ALERT_DEFAULT: i64 = 200_000;
+/// Rule id of the "context is large" inbox item.
+pub const CONTEXT_RULE: &str = "context.large";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SearchHit {
@@ -214,9 +223,13 @@ impl Store {
             conn,
             rules: RulesEngine::new(),
             scope: Scope::default(),
+            context_alert: CONTEXT_ALERT_DEFAULT,
         };
         s.migrate()?;
         s.scope = s.load_scope()?;
+        if let Some(v) = s.setting::<i64>(CONTEXT_ALERT_KEY)? {
+            s.context_alert = v.max(0);
+        }
         Ok(s)
     }
 
@@ -272,7 +285,32 @@ impl Store {
                 continue; // already seen: idempotent re-ingest
             }
             ev.seq = tx.last_insert_rowid();
+            let ctx_before = if ev.kind == EventKind::Usage && self.context_alert > 0 {
+                tx.query_row(
+                    "SELECT context_tokens FROM sessions WHERE id = ?1",
+                    [&ev.session_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            } else {
+                None
+            };
             apply_event_to_session(&tx, ev)?;
+            if let Some(before) = ctx_before {
+                let after: i64 = tx.query_row(
+                    "SELECT context_tokens FROM sessions WHERE id = ?1",
+                    [&ev.session_id],
+                    |r| r.get(0),
+                )?;
+                out.attention.extend(context_alert(
+                    &tx,
+                    ev,
+                    before,
+                    after,
+                    self.context_alert,
+                    ev.ts >= now - LIVE_WINDOW_MS,
+                )?);
+            }
             if ev.kind != EventKind::Usage {
                 tx.execute(
                     "INSERT INTO events_fts (rowid, summary, body) VALUES (?1, ?2, ?3)",
@@ -545,6 +583,20 @@ impl Store {
         )?;
         let rows = stmt.query_map([limit], event_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- "run /compact" reminder ----
+
+    pub fn context_alert(&self) -> i64 {
+        self.context_alert
+    }
+
+    /// Set the threshold in tokens (0 turns the reminder off).
+    pub fn set_context_alert(&mut self, tokens: i64) -> Result<()> {
+        let v = tokens.max(0);
+        self.set_setting(CONTEXT_ALERT_KEY, &v)?;
+        self.context_alert = v;
+        Ok(())
     }
 
     // ---- plain settings (JSON values in the settings table) ----
@@ -962,6 +1014,54 @@ fn upsert_session(tx: &Connection, p: &SessionPatch, now: i64) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// A live session's context crossed the threshold: raise "run /compact". When it falls back
+/// under half of it (the session compacted), resolve the open reminder.
+fn context_alert(
+    tx: &Connection,
+    ev: &Event,
+    before: i64,
+    after: i64,
+    threshold: i64,
+    live: bool,
+) -> Result<Vec<Attention>> {
+    if live && before < threshold && after >= threshold {
+        let a = Attention {
+            id: format!("{}#{CONTEXT_RULE}:0", ev.id),
+            session_id: ev.session_id.clone(),
+            event_id: ev.id.clone(),
+            agent: ev.agent.clone(),
+            rule_id: CONTEXT_RULE.to_owned(),
+            severity: Severity::Warn,
+            title: "Context is large: run /compact".into(),
+            detail: format!(
+                "{}K tokens in context. Compacting now keeps the agent focused and cheaper.",
+                after / 1000
+            ),
+            ts: ev.ts,
+            status: AttentionStatus::Open,
+            auto_resolve: false,
+        };
+        let n = tx.execute(
+            "INSERT OR IGNORE INTO attention (id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'open', 0)",
+            params![a.id, a.session_id, a.event_id, a.agent, a.rule_id, a.severity.as_str(), a.title, a.detail, a.ts],
+        )?;
+        return Ok(if n == 1 { vec![a] } else { vec![] });
+    }
+    if before >= threshold / 2 && after < threshold / 2 {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE attention SET status = 'resolved'
+             WHERE session_id = ?1 AND rule_id = ?2 AND status = 'open'
+             RETURNING id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve",
+        )?;
+        let rows = stmt
+            .query_map(params![ev.session_id, CONTEXT_RULE], attention_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        return Ok(rows);
+    }
+    Ok(vec![])
 }
 
 fn apply_event_to_session(tx: &Connection, ev: &Event) -> Result<()> {
@@ -1422,5 +1522,66 @@ mod tests {
             Some(serde_json::json!({ "a": 2 }))
         );
         assert_eq!(st.setting::<u32>("k").unwrap(), None);
+    }
+
+    #[test]
+    fn context_reminder_fires_once_on_crossing_and_clears_after_compact() {
+        let mut st = Store::open_in_memory().unwrap();
+        st.set_context_alert(1000).unwrap();
+        let now = 10_000_000;
+        let usage = |id: &str, ts: i64, ctx: i64| {
+            ev(
+                id,
+                ts,
+                EventKind::Usage,
+                "",
+                json!({ "output": 1, "context": ctx }),
+            )
+        };
+        let mut b = Batch::default();
+        b.events.push(usage("u1", now - 3, 600));
+        b.events.push(usage("u2", now - 2, 1200));
+        b.events.push(usage("u3", now - 1, 1500));
+        let out = st.ingest(b, now).unwrap();
+        let raised: Vec<_> = out
+            .attention
+            .iter()
+            .filter(|a| a.rule_id == CONTEXT_RULE)
+            .collect();
+        assert_eq!(raised.len(), 1, "once per crossing");
+        assert_eq!(raised[0].event_id, "u2");
+
+        // After /compact the context falls under half the threshold: the reminder resolves.
+        let mut b = Batch::default();
+        b.events.push(usage("u4", now, 300));
+        let out = st.ingest(b, now).unwrap();
+        assert!(out
+            .attention
+            .iter()
+            .any(|a| a.rule_id == CONTEXT_RULE && a.status == AttentionStatus::Resolved));
+
+        // Off: nothing is raised.
+        st.set_context_alert(0).unwrap();
+        let mut b = Batch::default();
+        b.events.push(usage("u5", now + 1, 5000));
+        assert!(st.ingest(b, now + 1).unwrap().attention.is_empty());
+
+        // History (outside the live window) never raises it.
+        st.set_context_alert(1000).unwrap();
+        let mut b = Batch::default();
+        b.events
+            .push(ev("v1", 1, EventKind::Usage, "", json!({ "context": 10 })));
+        b.events.push(ev(
+            "v2",
+            2,
+            EventKind::Usage,
+            "",
+            json!({ "context": 9000 }),
+        ));
+        let out = st.ingest(b, now).unwrap();
+        assert!(out
+            .attention
+            .iter()
+            .all(|a| a.rule_id != CONTEXT_RULE || a.ts > 2));
     }
 }

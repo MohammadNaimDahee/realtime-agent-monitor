@@ -614,6 +614,25 @@ function NotificationsCard({ d }: { d: SettingsData }) {
           busy={change.isPending}
           onChange={(v) => change.mutate({ enabled: v })}
         />
+        <div className="flex items-center gap-3 px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-medium text-fg">When a session's context gets large</p>
+            <p className="mt-0.5 text-xs text-fg-3">Reminds you to run /compact. A long context makes the agent slower, pricier and more likely to lose track. Shown in the Inbox, and as a notification when notifications are on.</p>
+          </div>
+          <select
+            value={n.context_alert}
+            disabled={change.isPending}
+            onChange={(e) => change.mutate({ context_alert: Number(e.target.value) })}
+            aria-label="Remind me to compact at"
+            className="h-7 rounded-md border border-line bg-sunken px-2 text-xs text-fg focus:border-accent/60 focus:outline-none"
+          >
+            {n.context_choices.map((t) => (
+              <option key={t} value={t}>
+                {t === 0 ? "Off" : `At ${t / 1000}K tokens`}
+              </option>
+            ))}
+          </select>
+        </div>
         <NotifyRow
           title="When an agent finishes its turn"
           meta="Useful when you step away while an agent works. At most one notification per session every 15 seconds."
