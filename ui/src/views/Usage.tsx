@@ -56,7 +56,7 @@ export function Usage() {
         </div>
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-          <Stat label="Total tokens" icon={<Coins className="size-3.5" />} value={usage.isLoading ? <Skeleton className="h-6 w-14" /> : compact(d.total)} hint={`last ${days} days`} />
+          <Stat label="Total tokens" icon={<Coins className="size-3.5" />} value={usage.isLoading ? <Skeleton className="h-6 w-14" /> : compact(d.total)} hint={`last ${days} days · ${d.total ? Math.round((d.t.cache_read / d.total) * 100) : 0}% cache reads`} />
           <Stat label="Fresh input" icon={<ArrowDownToLine className="size-3.5" />} value={compact(d.t.input)} />
           <Stat label="Cache read" icon={<DatabaseZap className="size-3.5" />} value={compact(d.t.cache_read)} hint={`${compact(d.t.cache_write)} written`} />
           <Stat label="Output" icon={<ArrowUpFromLine className="size-3.5" />} value={compact(d.t.output)} />

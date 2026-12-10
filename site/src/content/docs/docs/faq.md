@@ -1,0 +1,77 @@
+---
+title: "FAQ: monitoring AI coding agents"
+description: "Answers about FleetPerch, the open-source, local-first real-time monitor for AI coding agents: supported agents, privacy, cost, setup and status."
+faq: true
+llmsSection: Docs
+order: 3
+---
+
+Short answers to the questions people ask most about FleetPerch. Each answer links to the page with the details.
+
+## About FleetPerch
+
+### What is FleetPerch?
+
+FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot. It runs on your own machine and shows what each agent is doing as it happens, and what needs your attention now.
+
+### Which AI coding agents does FleetPerch support?
+
+Claude Code and Codex CLI work today. OpenCode and GitHub Copilot CLI are planned for v1. Gemini CLI, Cursor, Aider and any agent that emits OpenTelemetry are planned after that. See the agent pages: [Claude Code](/docs/agents/claude-code/), [Codex CLI](/docs/agents/codex-cli/), [OpenCode](/docs/agents/opencode/), [GitHub Copilot CLI](/docs/agents/github-copilot-cli/).
+
+### Is FleetPerch free and open source?
+
+Yes. It is free and open source under the MIT license. The code is on [GitHub](https://github.com/MohammadNaimDahee/realtime-agent-monitor).
+
+### Is FleetPerch ready to use?
+
+It is in early development (v0.1). Claude Code and Codex CLI work end to end: live timeline, attention inbox, search and token usage. There are no packaged releases yet, so you run it [from source](/docs/getting-started/).
+
+## Setup
+
+### How do I install FleetPerch?
+
+Today, build it from source with Rust and pnpm; see [Getting started](/docs/getting-started/). Packages are coming with the first release: Homebrew, a `curl | sh` installer, winget/scoop and `cargo install fleetperch`.
+
+### Does FleetPerch need an account or an API key?
+
+No. There is no account, no sign-up and no API key. It reads the session files your agents already write on your machine.
+
+### Do I have to change my agents' configuration?
+
+No. Codex CLI needs no changes at all. For Claude Code, hooks are optional; `fleetperch init` adds them only after showing the change and asking, backs up your settings, and `fleetperch uninstall` removes them again.
+
+## Features
+
+### How do I know when an agent needs my approval?
+
+FleetPerch puts "Waiting for your approval" at the top of its [attention inbox](/docs/attention-inbox/) and raises a desktop notification. For Claude Code this is instant when the optional hooks are installed; for Codex CLI it comes from the session file.
+
+### Does FleetPerch track token usage?
+
+Yes. The Usage page shows tokens (input, output and cache) per day, per agent and per model, and each session shows its context usage.
+
+### Can I search my agents' history?
+
+Yes. FleetPerch keeps a full-text search index (SQLite FTS5) over everything it records, across all agents and sessions.
+
+### Can I see what subagents did?
+
+Yes. Every subagent run appears inside its parent session with its task, its commands and edits, and the report it handed back. See [Subagents](/docs/subagents/).
+
+### Can I stop FleetPerch from monitoring a project?
+
+Yes. You can switch off agents, subagents, project folders or models, set per-project rules, or mute a single session. See [Choosing what to monitor](/docs/choosing-what-to-monitor/).
+
+## Privacy
+
+### Does FleetPerch send my data anywhere?
+
+No. It binds to `127.0.0.1`, stores everything in SQLite under `~/.fleetperch`, and has no telemetry. See [Privacy and security](/docs/privacy-security/).
+
+### Are API keys and passwords stored?
+
+No. Secrets such as API keys, tokens, private keys and `.env`-style values are masked before anything is stored, shown or notified.
+
+### Will FleetPerch slow down or break my agent?
+
+No. FleetPerch reads files the agents already write. Hooks hand off their payload and exit with status 0 immediately, even when FleetPerch is not running.

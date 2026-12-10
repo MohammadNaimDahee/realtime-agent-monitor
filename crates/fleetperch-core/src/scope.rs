@@ -3,7 +3,7 @@
 //! and muted sessions. Already-recorded data is kept until the user removes it explicitly.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
@@ -22,6 +22,27 @@ pub struct Scope {
     /// Sessions the user muted: nothing new is recorded for them.
     #[serde(default)]
     pub sessions_muted: BTreeSet<String>,
+    /// Per-project rules, keyed by folder: agents and subagents switched off only inside that
+    /// folder (and everything below it). They add to the global rules above.
+    #[serde(default)]
+    pub project_rules: BTreeMap<String, ProjectRules>,
+}
+
+/// What is switched off inside one project folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRules {
+    /// Agent ids.
+    #[serde(default)]
+    pub agents_off: BTreeSet<String>,
+    /// `<agent>/<subagent>` pairs.
+    #[serde(default)]
+    pub subagents_off: BTreeSet<String>,
+}
+
+impl ProjectRules {
+    pub fn is_empty(&self) -> bool {
+        self.agents_off.is_empty() && self.subagents_off.is_empty()
+    }
 }
 
 /// One kind of scope entry, as used by the settings API.
@@ -68,18 +89,59 @@ impl Scope {
         }
     }
 
+    /// Switch an agent or subagent off (or back on) inside one project folder only.
+    /// Other kinds have no per-project form and are ignored.
+    pub fn set_in_project(&mut self, project: &str, kind: ScopeKind, value: &str, monitored: bool) {
+        let project = normalize_dir(project);
+        if project.is_empty() || value.is_empty() {
+            return;
+        }
+        let rules = self.project_rules.entry(project.clone()).or_default();
+        let set = match kind {
+            ScopeKind::Agent => &mut rules.agents_off,
+            ScopeKind::Subagent => &mut rules.subagents_off,
+            _ => return,
+        };
+        if monitored {
+            set.remove(value);
+        } else {
+            set.insert(value.to_owned());
+        }
+        if rules.is_empty() {
+            self.project_rules.remove(&project);
+        }
+    }
+
+    /// Rules of every project folder that contains `cwd` (a folder and its parents can both
+    /// have rules; all of them apply).
+    pub fn rules_for<'a>(&'a self, cwd: &str) -> impl Iterator<Item = &'a ProjectRules> + 'a {
+        let cwd = normalize_dir(cwd);
+        self.project_rules
+            .iter()
+            .filter(move |(p, _)| in_folder(&cwd, p))
+            .map(|(_, r)| r)
+    }
+
+    /// Whether `agent` is monitored in the folder `cwd` (globally on and not off there).
+    pub fn agent_on_in(&self, agent: &str, cwd: Option<&str>) -> bool {
+        self.agent_on(agent)
+            && !cwd.is_some_and(|c| self.rules_for(c).any(|r| r.agents_off.contains(agent)))
+    }
+
+    /// Whether a subagent is monitored in the folder `cwd`.
+    pub fn subagent_on_in(&self, agent: &str, name: &str, cwd: Option<&str>) -> bool {
+        let key = Self::subagent_key(agent, name);
+        !self.subagents_off.contains(&key)
+            && !cwd.is_some_and(|c| self.rules_for(c).any(|r| r.subagents_off.contains(&key)))
+    }
+
     pub fn agent_on(&self, agent: &str) -> bool {
         !self.agents_off.contains(agent)
     }
 
     pub fn project_excluded(&self, cwd: &str) -> bool {
         let cwd = normalize_dir(cwd);
-        self.projects_off.iter().any(|p| {
-            cwd == *p
-                || cwd
-                    .strip_prefix(p.as_str())
-                    .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
-        })
+        self.projects_off.iter().any(|p| in_folder(&cwd, p))
     }
 
     /// Whether a session should be recorded, given what is known about it so far.
@@ -90,7 +152,7 @@ impl Scope {
         cwd: Option<&str>,
         model: Option<&str>,
     ) -> bool {
-        self.agent_on(agent)
+        self.agent_on_in(agent, cwd)
             && !self.sessions_muted.contains(id)
             && !cwd.is_some_and(|c| self.project_excluded(c))
             && !model.is_some_and(|m| self.models_off.contains(m))
@@ -103,7 +165,15 @@ impl Scope {
     }
 }
 
-fn normalize_dir(p: &str) -> String {
+/// `cwd` is the folder `dir` or inside it (both normalized).
+fn in_folder(cwd: &str, dir: &str) -> bool {
+    cwd == dir
+        || cwd
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+}
+
+pub fn normalize_dir(p: &str) -> String {
     let t = p.trim();
     let t = t.trim_end_matches(['/', '\\']);
     if t.is_empty() && p.trim().starts_with('/') {
@@ -127,6 +197,36 @@ mod tests {
         assert!(!s.project_excluded("/work"));
         s.set(ScopeKind::Project, "/work/client", true);
         assert!(!s.project_excluded("/work/client/app"));
+    }
+
+    #[test]
+    fn project_rules_apply_inside_the_folder_only() {
+        let mut s = Scope::default();
+        s.set_in_project(
+            "/work/shop/",
+            ScopeKind::Subagent,
+            "claude-code/Explore",
+            false,
+        );
+        s.set_in_project("/work/shop", ScopeKind::Agent, "codex", false);
+        assert!(!s.subagent_on_in("claude-code", "Explore", Some("/work/shop/web")));
+        assert!(s.subagent_on_in("claude-code", "Explore", Some("/work/blog")));
+        assert!(s.subagent_on_in("claude-code", "Explore", None));
+        assert!(!s.session_on("s1", "codex", Some("/work/shop"), None));
+        assert!(s.session_on("s1", "codex", Some("/work/shopping"), None));
+        assert!(s.session_on("s1", "claude-code", Some("/work/shop"), None));
+        // Switching both back on drops the empty project entry.
+        s.set_in_project(
+            "/work/shop",
+            ScopeKind::Subagent,
+            "claude-code/Explore",
+            true,
+        );
+        s.set_in_project("/work/shop", ScopeKind::Agent, "codex", true);
+        assert!(s.project_rules.is_empty());
+        // Global off still wins.
+        s.set(ScopeKind::Subagent, "claude-code/Plan", false);
+        assert!(!s.subagent_on_in("claude-code", "Plan", Some("/work/shop")));
     }
 
     #[test]

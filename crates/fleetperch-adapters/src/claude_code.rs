@@ -6,7 +6,7 @@
 //!
 //! Record shapes observed 2026-12-10 (Claude Code 2.x). Formats drift: unknown records are ignored.
 
-use crate::util::{cap, flatten_text, i, one_line, s, strip_injected};
+use crate::util::{cap, flatten_text, i, one_line, own_words, s, strip_injected};
 use crate::Adapter;
 use fleetperch_core::{parse_ts, Batch, Event, EventKind, SessionPatch, SessionStatus, Usage};
 use serde_json::{json, Value};
@@ -44,38 +44,17 @@ impl Adapter for ClaudeCode {
     }
 
     fn known_subagents(&self) -> Vec<String> {
-        // User-level agent definitions: ~/.claude/agents/<name>.md (frontmatter `name:` wins).
-        let Some(dir) = self
-            .log_roots()
+        // User-level agent definitions: ~/.claude/agents/<name>.md.
+        self.log_roots()
             .first()
             .and_then(|r| r.parent())
-            .map(|b| b.join("agents"))
-        else {
-            return Vec::new();
-        };
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return Vec::new();
-        };
-        let mut out: Vec<String> = rd
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
-            .filter_map(|e| {
-                let text = std::fs::read_to_string(e.path()).unwrap_or_default();
-                let front_name = text
-                    .strip_prefix("---")
-                    .and_then(|t| t.split("\n---").next())
-                    .and_then(|fm| {
-                        fm.lines()
-                            .find_map(|l| l.trim().strip_prefix("name:"))
-                            .map(|n| n.trim().trim_matches(['"', '\'']).to_owned())
-                    })
-                    .filter(|n| !n.is_empty());
-                front_name.or_else(|| e.path().file_stem()?.to_str().map(str::to_owned))
-            })
-            .collect();
-        out.sort();
-        out.dedup();
-        out
+            .map(|b| agent_names(&b.join("agents")))
+            .unwrap_or_default()
+    }
+
+    fn project_subagents(&self, project: &Path) -> Vec<String> {
+        // Project-level agent definitions: <project>/.claude/agents/<name>.md.
+        agent_names(&project.join(".claude").join("agents"))
     }
 
     fn parse_line(&self, path: &Path, line: &str, ctx: &mut Value) -> Batch {
@@ -88,6 +67,34 @@ impl Adapter for ClaudeCode {
     fn handle_hook(&self, payload: &Value, now: i64) -> Batch {
         parse_hook(payload, now)
     }
+}
+
+/// Names of the subagents defined in a Claude Code agents folder: one `<name>.md` per agent,
+/// whose frontmatter `name:` wins over the file name. Only names are read.
+fn agent_names(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+        .filter_map(|e| {
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let front_name = text
+                .strip_prefix("---")
+                .and_then(|t| t.split("\n---").next())
+                .and_then(|fm| {
+                    fm.lines()
+                        .find_map(|l| l.trim().strip_prefix("name:"))
+                        .map(|n| n.trim().trim_matches(['"', '\'']).to_owned())
+                })
+                .filter(|n| !n.is_empty());
+            front_name.or_else(|| e.path().file_stem()?.to_str().map(str::to_owned))
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Which subagent run a transcript file belongs to.
@@ -432,10 +439,17 @@ fn prompt_event(
     if text.is_empty() || text.starts_with("<local-command") || text.starts_with("Caveat:") {
         return None;
     }
+    // Summarize by the user's own words; a prompt that is only a paste falls back to the paste.
+    let own = own_words(raw);
+    let summary = if own.is_empty() {
+        one_line(&text, 200)
+    } else {
+        one_line(&own, 200)
+    };
     Some(mk(
         id,
         EventKind::Prompt,
-        one_line(&text, 200),
+        summary,
         json!({ "text": cap(&text) }),
     ))
 }

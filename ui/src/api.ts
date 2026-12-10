@@ -11,6 +11,7 @@ import type {
   Settings,
   ScopeKind,
   SubagentCounts,
+  ProjectSettings,
 } from "./types";
 
 /** Per-install token, injected by the daemon into the served page. Needed for POSTs. */
@@ -58,9 +59,11 @@ export const api = {
   agents: () => get<AgentInfo[]>("/api/agents"),
   settings: () => get<Settings>("/api/settings"),
   /** Monitor (`true`) or stop monitoring an agent, subagent (`agent/name`), project folder, model or session. */
-  setScope: (kind: ScopeKind, value: string, monitored: boolean) => post<unknown>("/api/scope", { kind, value, monitored }),
+  setScope: (kind: ScopeKind, value: string, monitored: boolean, project?: string) => post<unknown>("/api/scope", { kind, value, monitored, project }),
   /** Permanently delete what was recorded for one scope entry. */
-  purge: (kind: ScopeKind, value: string) => post<{ sessions_removed: number; events_removed: number }>("/api/scope/purge", { kind, value }),
+  purge: (kind: ScopeKind, value: string, project?: string) => post<{ sessions_removed: number; events_removed: number }>("/api/scope/purge", { kind, value, project }),
+  /** Agents and subagents of one project folder, and whether each is monitored there. */
+  projectSettings: (path: string) => get<ProjectSettings>(`/api/settings/project?path=${enc(path)}`),
 };
 
 /** Query keys shared by views and the live socket. */

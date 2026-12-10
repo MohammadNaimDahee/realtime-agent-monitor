@@ -80,7 +80,11 @@ export function App() {
         <a href="#/" className="flex items-center gap-2.5 px-4 pb-4 pt-4">
           <img src="/favicon.svg" alt="" className="size-7 rounded-lg ring-1 ring-line" />
           <span className="leading-tight">
-            <span className="block text-sm font-semibold tracking-tight text-fg">FleetPerch</span>
+            {/* The name stays "FleetPerch"; the halves take the logo's arrow (sky) and dot (amber) colors. */}
+            <span className="block text-[15px] font-semibold tracking-tight" aria-label="FleetPerch">
+              <span className="text-[#38bdf8]">Fleet</span>
+              <span className="ml-[0.2em] text-[#f59e0b]">Perch</span>
+            </span>
             <span className="block text-[10px] text-fg-3">AI agent monitor</span>
           </span>
         </a>
@@ -125,15 +129,21 @@ export function App() {
         <div className="space-y-0.5 px-2">
           {sortAgents((agents.data ?? []).map((a) => a.id)).map((id) => {
             const a = agents.data!.find((x) => x.id === id)!;
-            const on = agentFilter === id;
+            const on = agentFilter === id && route.view === "sessions";
             const n = activeByAgent.get(id) ?? 0;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setAgentFilter(on ? null : id)}
+                onClick={() => {
+                  // From any page: open Sessions showing only this agent. On Sessions: toggle.
+                  if (route.view !== "sessions") {
+                    setAgentFilter(id);
+                    go({ view: "sessions", session: null });
+                  } else setAgentFilter(on ? null : id);
+                }}
                 aria-pressed={on}
-                title={on ? "Showing only this agent in Sessions. Click to show all." : "Show only this agent in Sessions"}
+                title={on ? "Showing only this agent's sessions. Click to show all." : `Show ${agentInfo(id).name} sessions`}
                 className={cx("flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors", on ? "bg-raised text-fg ring-1 ring-line" : "text-fg-2 hover:bg-hover hover:text-fg")}
               >
                 <AgentDot agent={id} className={a.detected && a.enabled ? "" : "opacity-30"} />

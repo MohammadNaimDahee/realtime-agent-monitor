@@ -1,0 +1,53 @@
+---
+import { NAME, OG_IMAGE, OG_IMAGE_ALT } from '../consts';
+
+interface Props {
+  title: string;
+  description: string;
+  /** JSON-LD objects to embed. */
+  jsonLd?: unknown[];
+}
+
+const { title, description, jsonLd = [] } = Astro.props;
+if (!Astro.site) throw new Error('`site` must be set in astro.config.ts');
+const canonical = new URL(Astro.url.pathname, Astro.site).href;
+const ogImage = new URL(OG_IMAGE, Astro.site).href;
+const ld = (data: unknown) => JSON.stringify(data).replace(/</g, '\\u003c');
+---
+
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
+    <meta name="theme-color" content="#0a0f19" />
+    <meta name="color-scheme" content="dark" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={NAME} />
+    <meta property="og:locale" content="en" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={OG_IMAGE_ALT} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
+
+    {jsonLd.map((data) => <script type="application/ld+json" set:html={ld(data)} />)}
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>

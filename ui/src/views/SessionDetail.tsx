@@ -25,7 +25,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, keys } from "../api";
-import type { AgentEvent, Attention, EventKind, FileStat, Session, SessionSummary, SubagentRun, Turn } from "../types";
+import type { AgentEvent, Attention, EventKind, FileStat, Session, SessionSummary, SubagentRun, ToolCount, Turn } from "../types";
 import { agentInfo, basename, compact, dirname, displayStatus, duration, relTime, sessionTitle, shortPath, SEVERITY_RANK, absTime, clock } from "../format";
 import { AgentMark, Button, Card, CardHeader, ContextRing, CopyButton, cx, Empty, Segmented, SeverityIcon, Skeleton, StatusPill, Tag } from "../components/ui";
 import { BarList } from "../components/charts";
@@ -36,7 +36,16 @@ type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "activity"
 const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "activity"];
 
 export function SessionDetail({ session: s, now, initialTab }: { session: Session; now: number; initialTab?: string }) {
-  const [tab, setTab] = useState<Tab>(() => (TABS as string[]).includes(initialTab ?? "") ? (initialTab as Tab) : "summary");
+  const valid = (t?: string): t is Tab => (TABS as string[]).includes(t ?? "");
+  const [tab, setTabState] = useState<Tab>(() => (valid(initialTab) ? initialTab : "summary"));
+  // Follow the address (#/sessions/<id>/<tab>) and keep it current, so a tab can be linked.
+  useEffect(() => {
+    if (valid(initialTab)) setTabState(initialTab);
+  }, [initialTab]);
+  const setTab = (t: Tab) => {
+    setTabState(t);
+    history.replaceState(null, "", `#/sessions/${encodeURIComponent(s.id)}${t === "summary" ? "" : `/${t}`}`);
+  };
   const summary = useQuery({ queryKey: keys.summary(s.id), queryFn: () => api.summary(s.id) });
   const sm = summary.data;
 
@@ -332,9 +341,18 @@ function SummaryTab({ s, sm, now, goTurns, goFiles, goSubagents }: { s: Session;
           </Card>
 
           <Card>
-            <CardHeader icon={<Wrench className="size-4" />} title="Tools used" subtitle={sm.commands ? `plus ${sm.commands.toLocaleString()} shell commands` : undefined} />
+            <CardHeader icon={<Wrench className="size-4" />} title="Tools used" subtitle="By the main agent and by each subagent" />
             <div className="px-4 pb-4">
+              <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Main agent</p>
               {sm.tools.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <BarList rows={sm.tools.slice(0, 8).map((t) => ({ key: t.name, label: t.name, value: t.n }))} />}
+              {subagentTools(sm).map(([name, tools]) => (
+                <div key={name} className="mt-3 border-t border-line pt-3">
+                  <p className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-3">
+                    <Network className="size-3" /> {name}
+                  </p>
+                  {tools.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <ToolList tools={tools} />}
+                </div>
+              ))}
             </div>
           </Card>
         </div>
@@ -513,11 +531,12 @@ function TurnCard({ s, t, n, now }: { s: Session; t: Turn; n: number; now: numbe
           ))}
           {t.files.length > 4 && <span className="text-[10px] text-fg-3">+{t.files.length - 4} files</span>}
         </div>
+        <ToolList tools={t.tool_usage} className="mt-2" />
 
         {t.outcome && (
           <div className="mt-2.5 flex gap-2 rounded-lg bg-sunken/60 px-3 py-2 ring-1 ring-line">
             <Bot className="mt-0.5 size-3.5 shrink-0 text-fg-3" />
-            <p className="line-clamp-3 break-words text-xs leading-relaxed text-fg-2">{t.outcome.summary}</p>
+            <p className="line-clamp-3 break-words text-xs leading-relaxed text-fg-2">{plainText(t.outcome.summary)}</p>
           </div>
         )}
       </div>
@@ -549,7 +568,39 @@ function TurnSteps({ sessionId, from, to }: { sessionId: string; from: number; t
   );
 }
 
+/** One-line summaries are Markdown source: drop emphasis marks so "**PASS**" reads "PASS". */
+function plainText(s: string) {
+  return s.replace(/(\*\*|__)(.+?)\1/g, "$2");
+}
+
 // ---------- subagents ----------
+
+/** Tool usage summed per subagent type (e.g. all Explore runs together). */
+function subagentTools(sm: SessionSummary): [string, ToolCount[]][] {
+  const by = new Map<string, Map<string, number>>();
+  for (const r of sm.subagent_runs) {
+    const m = by.get(r.name) ?? new Map<string, number>();
+    for (const t of r.tool_usage) m.set(t.name, (m.get(t.name) ?? 0) + t.n);
+    by.set(r.name, m);
+  }
+  return [...by].map(([name, m]) => [name, [...m].map(([n, c]) => ({ name: n, n: c })).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name))]);
+}
+
+/** Compact "Bash 12 · Read 5 · Edit 3" list of the tools something used. */
+function ToolList({ tools, className }: { tools: ToolCount[]; className?: string }) {
+  if (!tools.length) return null;
+  return (
+    <div className={cx("flex flex-wrap items-center gap-1", className)} aria-label="Tools used">
+      <Wrench className="mr-0.5 size-3 text-fg-3" aria-hidden />
+      {tools.map((t) => (
+        <span key={t.name} className="inline-flex items-center gap-1 rounded-md bg-sunken px-1.5 py-px font-mono text-[10px] text-fg-2 ring-1 ring-line">
+          {t.name}
+          <span className="tabular-nums text-fg-3">{t.n}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
 
 function Chip({ children, icon, tone }: { children: React.ReactNode; icon?: React.ReactNode; tone?: "warn" | "crit" }) {
   return (
@@ -632,10 +683,11 @@ function RunCard({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
             <Chip key={f}>{basename(f)}</Chip>
           ))}
         </div>
+        <ToolList tools={r.tool_usage} className="mt-2" />
         {r.outcome && (
           <div className="mt-2.5 rounded-lg border border-line bg-sunken/50 px-3 py-2 text-xs text-fg-2">
             <span className="mr-1.5 text-[10px] font-medium uppercase tracking-wider text-fg-3">Reported</span>
-            {r.outcome.summary}
+            {plainText(r.outcome.summary)}
           </div>
         )}
       </div>

@@ -131,6 +131,18 @@ pub struct UsageRow {
     pub cache_write: i64,
 }
 
+/// Sessions in the project folder ?1 or below it (no LIKE: paths may contain % or _).
+const IN_PROJECT: &str = "(cwd = ?1 OR substr(cwd, 1, length(?1) + 1) IN (?1 || '/', ?1 || '\\'))";
+
+/// What was recorded inside one project folder.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct ProjectActivity {
+    /// (agent, sessions, events)
+    pub agents: Vec<(String, i64, i64)>,
+    /// (agent, subagent, events)
+    pub subagents: Vec<(String, String, i64)>,
+}
+
 /// Values the settings page can scope, with how much was recorded for each.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct ScopeOptions {
@@ -559,6 +571,23 @@ impl Store {
     pub fn set_scope(&mut self, kind: ScopeKind, value: &str, monitored: bool) -> Result<Scope> {
         let mut next = self.scope.clone();
         next.set(kind, value, monitored);
+        self.save_scope(next)
+    }
+
+    /// Switch an agent or subagent off (or back on) inside one project folder, and persist.
+    pub fn set_project_scope(
+        &mut self,
+        project: &str,
+        kind: ScopeKind,
+        value: &str,
+        monitored: bool,
+    ) -> Result<Scope> {
+        let mut next = self.scope.clone();
+        next.set_in_project(project, kind, value, monitored);
+        self.save_scope(next)
+    }
+
+    fn save_scope(&mut self, next: Scope) -> Result<Scope> {
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -566,6 +595,105 @@ impl Store {
         )?;
         self.scope = next;
         Ok(self.scope.clone())
+    }
+
+    /// Agents and subagents recorded in one project folder (and its subfolders):
+    /// (agent, sessions, events) and (agent, subagent, events).
+    pub fn project_activity(&self, project: &str) -> Result<ProjectActivity> {
+        let project = crate::scope::normalize_dir(project);
+        let mut out = ProjectActivity::default();
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT agent, COUNT(*), COALESCE(SUM(event_count), 0) FROM sessions
+             WHERE {IN_PROJECT} GROUP BY agent ORDER BY COUNT(*) DESC"
+        ))?;
+        out.agents = stmt
+            .query_map([&project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT e.agent, json_extract(e.payload, '$.subagent') AS sa, COUNT(*) FROM events e
+             WHERE e.session_id IN (SELECT id FROM sessions WHERE {IN_PROJECT})
+               AND e.kind != 'usage' AND sa IS NOT NULL
+             GROUP BY e.agent, sa ORDER BY COUNT(*) DESC"
+        ))?;
+        out.subagents = stmt
+            .query_map([&project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(out)
+    }
+
+    /// Permanently delete what one agent or subagent recorded inside one project folder.
+    pub fn purge_in_project(
+        &mut self,
+        project: &str,
+        kind: ScopeKind,
+        value: &str,
+    ) -> Result<(usize, usize)> {
+        let project = crate::scope::normalize_dir(project);
+        match kind {
+            ScopeKind::Agent => {
+                let ids: Vec<String> = {
+                    let mut st = self.conn.prepare(&format!(
+                        "SELECT id FROM sessions WHERE agent = ?2 AND {IN_PROJECT}"
+                    ))?;
+                    let v = st
+                        .query_map(params![project, value], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    v
+                };
+                self.purge_sessions(&ids)
+            }
+            ScopeKind::Subagent => {
+                let (agent, name) = value.split_once('/').unwrap_or(("", value));
+                let filter = format!(
+                    "agent = ?2 AND json_extract(payload, '$.subagent') = ?3
+                     AND session_id IN (SELECT id FROM sessions WHERE {IN_PROJECT})"
+                );
+                self.purge_events_where(&filter, params![project, agent, name])
+            }
+            _ => Ok((0, 0)),
+        }
+    }
+
+    /// Delete the events matching `filter` (with their search entries and attention items) and
+    /// recount the sessions they belonged to.
+    fn purge_events_where(
+        &mut self,
+        filter: &str,
+        p: impl rusqlite::Params + Clone,
+    ) -> Result<(usize, usize)> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            &format!(
+                "DELETE FROM events_fts WHERE rowid IN (SELECT seq FROM events WHERE {filter})"
+            ),
+            p.clone(),
+        )?;
+        tx.execute(
+            &format!(
+                "DELETE FROM attention WHERE event_id IN (SELECT id FROM events WHERE {filter})"
+            ),
+            p.clone(),
+        )?;
+        let sessions: Vec<String> = {
+            let mut st = tx.prepare(&format!(
+                "SELECT DISTINCT session_id FROM events WHERE {filter}"
+            ))?;
+            let v = st
+                .query_map(p.clone(), |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            v
+        };
+        let n = tx.execute(&format!("DELETE FROM events WHERE {filter}"), p)?;
+        for sid in &sessions {
+            tx.execute(
+                "UPDATE sessions SET event_count =
+                    (SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind != 'usage')
+                 WHERE id = ?1",
+                [sid],
+            )?;
+        }
+        tx.commit()?;
+        Ok((0, n))
     }
 
     /// Drop everything in `batch` that is out of scope. A session's project and model come from
@@ -610,11 +738,12 @@ impl Store {
         };
         batch.sessions.retain(|p| on(&p.id, &p.agent));
         batch.events.retain(|e| {
+            let cwd = facts.get(&e.session_id).and_then(|f| f.1.as_deref());
             on(&e.session_id, &e.agent)
                 && e.payload
                     .get("subagent")
                     .and_then(Value::as_str)
-                    .is_none_or(|n| scope.subagent_on(&e.agent, n))
+                    .is_none_or(|n| scope.subagent_on_in(&e.agent, n, cwd))
         });
         Ok(())
     }
@@ -664,39 +793,10 @@ impl Store {
         match kind {
             ScopeKind::Subagent => {
                 let (agent, name) = value.split_once('/').unwrap_or(("", value));
-                let tx = self.conn.transaction()?;
-                let filter = "agent = ?1 AND json_extract(payload, '$.subagent') = ?2";
-                tx.execute(
-                    &format!("DELETE FROM events_fts WHERE rowid IN (SELECT seq FROM events WHERE {filter})"),
+                self.purge_events_where(
+                    "agent = ?1 AND json_extract(payload, '$.subagent') = ?2",
                     params![agent, name],
-                )?;
-                tx.execute(
-                    &format!("DELETE FROM attention WHERE event_id IN (SELECT id FROM events WHERE {filter})"),
-                    params![agent, name],
-                )?;
-                let sessions: Vec<String> = {
-                    let mut st = tx.prepare(&format!(
-                        "SELECT DISTINCT session_id FROM events WHERE {filter}"
-                    ))?;
-                    let v = st
-                        .query_map(params![agent, name], |r| r.get(0))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    v
-                };
-                let n = tx.execute(
-                    &format!("DELETE FROM events WHERE {filter}"),
-                    params![agent, name],
-                )?;
-                for sid in &sessions {
-                    tx.execute(
-                        "UPDATE sessions SET event_count =
-                            (SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind != 'usage')
-                         WHERE id = ?1",
-                        [sid],
-                    )?;
-                }
-                tx.commit()?;
-                Ok((0, n))
+                )
             }
             _ => {
                 let sql = match kind {

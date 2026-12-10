@@ -43,6 +43,8 @@ pub struct Turn {
     pub outcome: Option<EventRef>,
     /// The agent signalled it was done (an idle event closed the turn).
     pub finished: bool,
+    /// Tools the main agent used in this turn, most used first (subagents' tools are on their run).
+    pub tool_usage: Vec<Count>,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,6 +87,8 @@ pub struct SubagentRun {
     pub files: Vec<String>,
     /// Its last message: usually the report it handed back.
     pub outcome: Option<EventRef>,
+    /// Tools it used, most used first.
+    pub tool_usage: Vec<Count>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -96,7 +100,8 @@ pub struct SessionSummary {
     pub turn_count: u32,
     /// Most edited first.
     pub files: Vec<FileStat>,
-    /// Tool usage, most used first (shell commands are counted separately).
+    /// Tools the main agent used, most used first: shell, edits, reads, MCP tools, subagent
+    /// launches. Each subagent run lists its own.
     pub tools: Vec<Count>,
     pub commands: u32,
     pub failed_commands: u32,
@@ -182,6 +187,8 @@ fn build(rows: Vec<Row>) -> SessionSummary {
     let mut runs: Vec<SubagentRun> = Vec::new();
     let mut run_idx: HashMap<String, usize> = HashMap::new();
     let mut run_files: Vec<HashSet<String>> = Vec::new();
+    let mut run_tools: Vec<HashMap<String, u32>> = Vec::new();
+    let mut turn_tools: Vec<HashMap<String, u32>> = Vec::new();
     let mut push_issue = |r: &EventRef, issues: &mut Vec<EventRef>| {
         if issue_ids.insert(r.id.clone()) {
             issues.push(r.clone());
@@ -205,6 +212,7 @@ fn build(rows: Vec<Row>) -> SessionSummary {
                     ..Default::default()
                 });
                 run_files.push(HashSet::new());
+                run_tools.push(HashMap::new());
                 runs.len() - 1
             })
         });
@@ -250,8 +258,19 @@ fn build(rows: Vec<Row>) -> SessionSummary {
                 ..Default::default()
             });
             turn_files.push(HashSet::new());
+            turn_tools.push(HashMap::new());
         }
         let ti = turns.len() - 1;
+        // Which tool this event used, for the per-agent tool lists.
+        if let Some(name) = tool_name(kind, &row) {
+            match ri {
+                Some(ri) => *run_tools[ri].entry(name).or_default() += 1,
+                None => {
+                    *tools.entry(name.clone()).or_default() += 1;
+                    *turn_tools[ti].entry(name).or_default() += 1;
+                }
+            }
+        }
         let turn = &mut turns[ti];
         turn.end = turn.end.max(row.r.ts);
 
@@ -284,22 +303,6 @@ fn build(rows: Vec<Row>) -> SessionSummary {
             }
             "tool_call" | "mcp_call" | "subagent_start" => {
                 turn.tools += 1;
-                let name = match (kind, &row.tool, &row.server) {
-                    ("subagent_start", _, _) => "Subagent".to_owned(),
-                    // Claude Code names MCP tools `mcp__<server>__<tool>`: keep just the tool.
-                    ("mcp_call", Some(t), Some(s)) if !s.is_empty() => {
-                        format!("{s} · {}", t.rsplit("__").next().unwrap_or(t))
-                    }
-                    (_, Some(t), _) if !t.is_empty() => t.clone(),
-                    _ => row
-                        .r
-                        .summary
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("tool")
-                        .to_owned(),
-                };
-                *tools.entry(name).or_default() += 1;
                 if kind == "subagent_start" {
                     out.subagents.push(row.r.clone());
                 }
@@ -381,6 +384,12 @@ fn build(rows: Vec<Row>) -> SessionSummary {
             }
         }
     }
+    for (run, t) in runs.iter_mut().zip(run_tools) {
+        run.tool_usage = sorted_counts(t);
+    }
+    for (turn, t) in turns.iter_mut().zip(turn_tools) {
+        turn.tool_usage = sorted_counts(t);
+    }
     out.subagent_runs = runs;
 
     out.turn_count = turns.iter().filter(|t| t.prompt.is_some()).count() as u32;
@@ -391,17 +400,42 @@ fn build(rows: Vec<Row>) -> SessionSummary {
     files.sort_by(|a, b| b.edits.cmp(&a.edits).then(b.last_ts.cmp(&a.last_ts)));
     out.files = files;
 
-    let mut tools: Vec<Count> = tools
-        .into_iter()
-        .map(|(name, n)| Count { name, n })
-        .collect();
-    tools.sort_by(|a, b| b.n.cmp(&a.n).then(a.name.cmp(&b.name)));
-    out.tools = tools;
+    out.tools = sorted_counts(tools);
 
     issues.sort_by_key(|a| std::cmp::Reverse(a.ts));
     issues.truncate(MAX_ISSUES);
     out.issues = issues;
     out
+}
+
+fn sorted_counts(m: HashMap<String, u32>) -> Vec<Count> {
+    let mut v: Vec<Count> = m.into_iter().map(|(name, n)| Count { name, n }).collect();
+    v.sort_by(|a, b| b.n.cmp(&a.n).then(a.name.cmp(&b.name)));
+    v
+}
+
+/// The tool an event used, as shown in tool lists: the agent's own tool name where it has one
+/// (`Bash`, `Edit`, `Read`, `apply_patch`, …), `server · tool` for MCP, `Subagent` for launches.
+fn tool_name(kind: &str, row: &Row) -> Option<String> {
+    let named = row.tool.as_deref().filter(|t| !t.is_empty());
+    Some(match (kind, named, row.server.as_deref()) {
+        ("subagent_start", _, _) => "Subagent".to_owned(),
+        // Claude Code names MCP tools `mcp__<server>__<tool>`: keep just the tool.
+        ("mcp_call", Some(t), Some(s)) if !s.is_empty() => {
+            format!("{s} · {}", t.rsplit("__").next().unwrap_or(t))
+        }
+        ("tool_call" | "mcp_call" | "file_edit" | "command_exec", Some(t), _) => t.to_owned(),
+        ("command_exec", None, _) => "Shell".to_owned(),
+        ("file_edit", None, _) => "Edit".to_owned(),
+        ("tool_call" | "mcp_call", None, _) => row
+            .r
+            .summary
+            .split_whitespace()
+            .next()
+            .unwrap_or("tool")
+            .to_owned(),
+        _ => return None,
+    })
 }
 
 /// (path, lines added, lines removed, created) for each file in a file_edit payload.
@@ -541,7 +575,12 @@ mod tests {
         assert_eq!((main.added, main.removed, main.created), (3, 2, false));
         let t = s.files.iter().find(|f| f.path == "t.rs").unwrap();
         assert_eq!((t.added, t.created), (2, true));
-        assert_eq!(s.tools[0].name, "Read");
+        let tools: Vec<_> = s.tools.iter().map(|c| (c.name.as_str(), c.n)).collect();
+        assert_eq!(
+            tools,
+            [("Edit", 2), ("Shell", 2), ("Read", 1)],
+            "edits and commands are tools too"
+        );
         assert_eq!(s.issues.len(), 2, "two failed commands");
         assert_eq!(s.issues[0].id, "c2", "newest first");
         assert!(s.issues[1].summary.contains("Error: boom"));
@@ -620,6 +659,19 @@ mod tests {
         assert_eq!((r.events, r.commands, r.failed, r.edits), (4, 1, 1, 1));
         assert_eq!(r.files, ["notes.md"]);
         assert_eq!(r.outcome.as_ref().unwrap().summary, "It is in src/parse.rs");
+        let names =
+            |v: &[crate::summary::Count]| v.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(&r.tool_usage),
+            ["Edit", "Shell"],
+            "the run lists its own tools"
+        );
+        assert_eq!(
+            names(&s.tools),
+            ["Subagent"],
+            "the main agent's tools exclude the run's"
+        );
+        assert_eq!(names(&s.turns[0].tool_usage), ["Subagent"]);
         assert_eq!((r.start, r.end), (3, 6));
         let only = st
             .events_filtered(&crate::store::EventFilter {

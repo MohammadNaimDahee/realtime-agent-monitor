@@ -133,6 +133,8 @@ export interface ProjectOption {
   monitored: boolean;
   /** Excluded by its own entry (not by a parent folder). */
   excluded_by_rule: boolean;
+  /** Agents and subagents switched off inside this project. */
+  rules: number;
 }
 
 export interface ModelOption {
@@ -178,6 +180,8 @@ export interface Turn {
   files: string[];
   outcome: EventRef | null;
   finished: boolean;
+  /** Tools the main agent used in this turn, most used first. */
+  tool_usage: ToolCount[];
 }
 
 export interface FileStat {
@@ -228,7 +232,38 @@ export interface SubagentRun {
   flagged: number;
   files: string[];
   outcome: EventRef | null;
+  /** Tools it used, most used first. */
+  tool_usage: ToolCount[];
+}
+
+export interface ToolCount {
+  name: string;
+  n: number;
 }
 
 /** Subagent launches per session id. */
 export type SubagentCounts = Record<string, { n: number; last: number }>;
+
+/** One project's agents and subagents, and whether each is monitored there. */
+export interface ProjectSettings {
+  path: string;
+  excluded: boolean;
+  agents: {
+    id: string;
+    name: string;
+    sessions: number;
+    events: number;
+    global_on: boolean;
+    off_here: boolean;
+    monitored: boolean;
+    subagents: {
+      name: string;
+      /** project: defined in the project's own agents folder; user: defined for the user; seen: only seen in its logs. */
+      source: "project" | "user" | "seen";
+      events: number;
+      global_on: boolean;
+      off_here: boolean;
+      monitored: boolean;
+    }[];
+  }[];
+}

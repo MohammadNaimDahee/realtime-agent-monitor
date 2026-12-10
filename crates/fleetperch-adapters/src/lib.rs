@@ -38,6 +38,11 @@ pub trait Adapter: Send + Sync {
         Vec::new()
     }
 
+    /// Subagents defined inside one project (e.g. `<project>/.claude/agents/*.md`).
+    fn project_subagents(&self, _project: &std::path::Path) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether the agent appears to be installed on this machine.
     fn detect(&self) -> bool {
         self.log_roots()

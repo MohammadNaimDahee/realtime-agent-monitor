@@ -132,6 +132,7 @@ pub fn router(state: Shared) -> Router {
         .route("/agents", get(agents))
         .route("/settings", get(settings))
         .route("/subagents/counts", get(subagent_counts))
+        .route("/settings/project", get(project_settings))
         .route("/scope", post(set_scope))
         .route("/scope/purge", post(purge_scope))
         .route("/hooks/{agent}", post(hook));
@@ -451,6 +452,7 @@ async fn settings(State(st): State<Shared>) -> ApiResult {
                 "sessions": p.sessions, "events": p.events, "agents": p.agents, "last": p.last,
                 "monitored": !scope.project_excluded(&p.path),
                 "excluded_by_rule": scope.projects_off.contains(p.path.trim_end_matches(['/', '\\'])),
+                "rules": scope.project_rules.get(p.path.trim_end_matches(['/', '\\'])).map_or(0, |r| r.agents_off.len() + r.subagents_off.len()),
             })
         })
         .collect();
@@ -498,11 +500,97 @@ async fn settings(State(st): State<Shared>) -> ApiResult {
 }
 
 #[derive(Deserialize)]
+struct ProjectQuery {
+    path: String,
+}
+
+/// Agents and subagents for one project: what ran there, what the project defines itself
+/// (e.g. `<project>/.claude/agents`), and whether each is monitored there.
+async fn project_settings(State(st): State<Shared>, Query(q): Query<ProjectQuery>) -> ApiResult {
+    let path = fleetperch_core::scope::normalize_dir(&q.path);
+    if path.is_empty() {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
+    let p2 = path.clone();
+    let (act, scope) = with_store(&st, move |s| {
+        Ok((s.project_activity(&p2)?, s.scope().clone()))
+    })
+    .await?;
+    let own = scope.project_rules.get(&path).cloned().unwrap_or_default();
+    let dir = std::path::Path::new(&path);
+    let agents: Vec<Value> = st
+        .adapters
+        .iter()
+        .map(|a| {
+            let id = a.id();
+            let (sessions, events) = act
+                .agents
+                .iter()
+                .find(|(x, _, _)| x == id)
+                .map(|(_, s, e)| (*s, *e))
+                .unwrap_or((0, 0));
+            // Subagents: defined by this project, seen here, defined by the user, or switched
+            // off here; each listed once.
+            let mut subs: Vec<Value> = Vec::new();
+            let mut add = |name: &str, source: &str, events: i64| match subs
+                .iter_mut()
+                .find(|x| x["name"] == name)
+            {
+                Some(x) => {
+                    if events > 0 {
+                        x["events"] = json!(events);
+                    }
+                }
+                None => subs.push(json!({ "name": name, "source": source, "events": events })),
+            };
+            for n in a.project_subagents(dir) {
+                add(&n, "project", 0);
+            }
+            for (_, n, e) in act.subagents.iter().filter(|(x, _, _)| x == id) {
+                add(n, "seen", *e);
+            }
+            for n in a.known_subagents() {
+                add(&n, "user", 0);
+            }
+            for key in &own.subagents_off {
+                if let Some(n) = key.strip_prefix(&format!("{id}/")) {
+                    add(n, "seen", 0);
+                }
+            }
+            for x in subs.iter_mut() {
+                let name = x["name"].as_str().unwrap_or_default().to_owned();
+                let key = fleetperch_core::scope::Scope::subagent_key(id, &name);
+                x["global_on"] = json!(!scope.subagents_off.contains(&key));
+                x["off_here"] = json!(own.subagents_off.contains(&key));
+                x["monitored"] = json!(scope.subagent_on_in(id, &name, Some(&path)));
+            }
+            json!({
+                "id": id,
+                "name": a.display_name(),
+                "sessions": sessions,
+                "events": events,
+                "global_on": scope.agent_on(id),
+                "off_here": own.agents_off.contains(id),
+                "monitored": scope.agent_on_in(id, Some(&path)),
+                "subagents": subs,
+            })
+        })
+        .collect();
+    Ok(
+        Json(json!({ "path": path, "excluded": scope.project_excluded(&path), "agents": agents }))
+            .into_response(),
+    )
+}
+
+#[derive(Deserialize)]
 struct ScopeChange {
     kind: ScopeKind,
     value: String,
     /// `true`: monitor it; `false`: switch it off / exclude / mute.
     monitored: bool,
+    /// Apply only inside this project folder (agents and subagents only).
+    #[serde(default)]
+    project: Option<String>,
 }
 
 /// Include or exclude an agent, subagent, project, model or session.
@@ -510,6 +598,17 @@ async fn set_scope(State(st): State<Shared>, body: Bytes) -> ApiResult {
     let Ok(c) = serde_json::from_slice::<ScopeChange>(&body) else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };
+    if let Some(project) = c.project.filter(|p| !p.trim().is_empty()) {
+        if !matches!(c.kind, ScopeKind::Agent | ScopeKind::Subagent) || c.value.is_empty() {
+            return Ok(StatusCode::BAD_REQUEST.into_response());
+        }
+        let (kind, value, on) = (c.kind, c.value, c.monitored);
+        let scope = with_store(&st, move |s| {
+            s.set_project_scope(&project, kind, &value, on)
+        })
+        .await?;
+        return Ok(Json(scope).into_response());
+    }
     let agent_idx = (c.kind == ScopeKind::Agent)
         .then(|| st.adapters.iter().position(|a| a.id() == c.value))
         .flatten();
@@ -535,6 +634,9 @@ async fn set_scope(State(st): State<Shared>, body: Bytes) -> ApiResult {
 struct PurgeRequest {
     kind: ScopeKind,
     value: String,
+    /// Only what was recorded inside this project folder (agents and subagents only).
+    #[serde(default)]
+    project: Option<String>,
 }
 
 /// Permanently delete what was recorded for one agent, subagent, project, model or session.
@@ -545,7 +647,15 @@ async fn purge_scope(State(st): State<Shared>, body: Bytes) -> ApiResult {
     if r.value.trim().is_empty() {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     }
-    let (sessions, events) = with_store(&st, move |s| s.purge(r.kind, &r.value)).await?;
+    let (sessions, events) = match r.project.filter(|p| !p.trim().is_empty()) {
+        Some(project) => {
+            if !matches!(r.kind, ScopeKind::Agent | ScopeKind::Subagent) {
+                return Ok(StatusCode::BAD_REQUEST.into_response());
+            }
+            with_store(&st, move |s| s.purge_in_project(&project, r.kind, &r.value)).await?
+        }
+        None => with_store(&st, move |s| s.purge(r.kind, &r.value)).await?,
+    };
     let _ = st.live.send(Arc::from(r#"{"type":"resync"}"#));
     Ok(Json(json!({ "sessions_removed": sessions, "events_removed": events })).into_response())
 }

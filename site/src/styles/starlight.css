@@ -1,0 +1,38 @@
+/* Starlight theme tuned to the FleetPerch app: near-black navy, accent blue #338ced. */
+:root {
+  --sl-color-accent-low: #0d2440;
+  --sl-color-accent: #338ced;
+  --sl-color-accent-high: #a9d1ff;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e7ecf3;
+  --sl-color-gray-2: #c4ccd8;
+  --sl-color-gray-3: #95a0b2;
+  --sl-color-gray-4: #5d6779;
+  --sl-color-gray-5: #283142;
+  --sl-color-gray-6: #141b28;
+  --sl-color-black: #0a0f19;
+  --fp-claude: #e76624;
+  --fp-codex: #00a888;
+  --fp-copilot: #338ced;
+  --fp-opencode: #9887ef;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #d7e9fc;
+  --sl-color-accent: #1c6fc9;
+  --sl-color-accent-high: #0b3766;
+  --sl-color-white: #0a0f19;
+  --sl-color-gray-1: #141b28;
+  --sl-color-gray-2: #283142;
+  --sl-color-gray-3: #4b5567;
+  --sl-color-gray-4: #7c8698;
+  --sl-color-gray-5: #c4ccd8;
+  --sl-color-gray-6: #eef2f7;
+  --sl-color-gray-7: #f7f9fc;
+  --sl-color-black: #ffffff;
+}
+
+.sl-markdown-content img {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+}

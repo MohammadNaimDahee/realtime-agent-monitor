@@ -30,7 +30,11 @@ export function Overview({ onOpen, onInbox, onSessions }: { onOpen: (id: string)
   const open = attention.data ?? [];
   const urgent = open.filter((x) => SEVERITY_RANK[x.severity] >= 3).length;
   const today = localDay(now);
-  const tokensToday = (usage.data ?? []).filter((r) => r.day === today).reduce((n, r) => n + r.input + r.output + r.cache_read + r.cache_write, 0);
+  // Cache reads are the conversation re-sent on every request and served from the prompt cache;
+  // they dwarf everything else, so they are shown apart from new tokens.
+  const todayRows = (usage.data ?? []).filter((r) => r.day === today);
+  const tokensToday = todayRows.reduce((n, r) => n + r.input + r.output + r.cache_write, 0);
+  const cacheReadToday = todayRows.reduce((n, r) => n + r.cache_read, 0);
 
   const lastBySession = useMemo(() => {
     const m = new Map<string, AgentEvent>();
@@ -72,7 +76,7 @@ export function Overview({ onOpen, onInbox, onSessions }: { onOpen: (id: string)
           <Stat label="Prompts · 24h" icon={<MessageSquare className="size-3.5" />} value={compact(a.sum24.prompt)} hint={<Delta cur={a.sum24.prompt} prev={a.prev24.prompt} />} trend={<Sparkline values={a.spark.prompt} />} />
           <Stat label="Commands · 24h" icon={<Terminal className="size-3.5" />} value={compact(a.sum24.command_exec)} hint={<Delta cur={a.sum24.command_exec} prev={a.prev24.command_exec} />} trend={<Sparkline values={a.spark.command_exec} />} />
           <Stat label="File edits · 24h" icon={<FilePen className="size-3.5" />} value={compact(a.sum24.file_edit)} hint={<Delta cur={a.sum24.file_edit} prev={a.prev24.file_edit} />} trend={<Sparkline values={a.spark.file_edit} />} />
-          <Stat label="Tokens · today" icon={<Coins className="size-3.5" />} value={compact(tokensToday)} hint="input, output and cache" />
+          <Stat label="New tokens · today" icon={<Coins className="size-3.5" />} value={compact(tokensToday)} hint={`input, output, cache writes · +${compact(cacheReadToday)} cache reads`} />
         </div>
 
         <div className="grid grid-cols-12 gap-4">

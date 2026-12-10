@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BellOff, Bot, CheckCircle2, Cpu, FolderOpen, FolderX, Loader2, Plus, Search as SearchIcon, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, BellOff, Bot, CheckCircle2, ChevronRight, Cpu, FolderOpen, FolderX, Loader2, Plus, Search as SearchIcon, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
-import type { AgentSettings, ScopeKind, Settings as SettingsData } from "../types";
+import type { AgentSettings, ProjectOption, ScopeKind, Settings as SettingsData } from "../types";
 import { agentInfo, basename, compact, relTime, sessionTitle, sortAgents } from "../format";
 import { useNow } from "../hooks";
 import { AgentDot, AgentMark, Button, Card, CardHeader, cx, Empty, Skeleton, Tag } from "../components/ui";
@@ -84,9 +84,10 @@ function useScope() {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["settings"] });
     void qc.invalidateQueries({ queryKey: ["agents"] });
+    void qc.invalidateQueries({ queryKey: ["project-settings"] });
   };
-  const toggle = useMutation({ mutationFn: (v: { kind: ScopeKind; value: string; on: boolean }) => api.setScope(v.kind, v.value, v.on), onSettled: refresh });
-  const purge = useMutation({ mutationFn: (v: { kind: ScopeKind; value: string }) => api.purge(v.kind, v.value), onSuccess: () => void qc.invalidateQueries() });
+  const toggle = useMutation({ mutationFn: (v: { kind: ScopeKind; value: string; on: boolean; project?: string }) => api.setScope(v.kind, v.value, v.on, v.project), onSettled: refresh });
+  const purge = useMutation({ mutationFn: (v: { kind: ScopeKind; value: string; project?: string }) => api.purge(v.kind, v.value, v.project), onSuccess: () => void qc.invalidateQueries() });
   return { toggle, purge };
 }
 
@@ -104,6 +105,8 @@ function ScopeRow({
   indent,
   dim,
   toggleLabel,
+  project,
+  offLabel,
 }: {
   kind: ScopeKind;
   value: string;
@@ -119,6 +122,10 @@ function ScopeRow({
   indent?: boolean;
   dim?: boolean;
   toggleLabel: string;
+  /** Apply the switch and "Remove data" inside this project folder only. */
+  project?: string;
+  /** Tag shown when it is off (default "Not monitored"). */
+  offLabel?: string;
 }) {
   const { toggle, purge } = useScope();
   const [confirm, setConfirm] = useState(false);
@@ -132,7 +139,7 @@ function ScopeRow({
           <div className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 break-all text-[13px] font-medium text-fg">{title}</span>
             {badges}
-            {!on && <Tag tone="warn">{kind === "session" ? "Muted" : "Not monitored"}</Tag>}
+            {!on && <Tag tone="warn">{offLabel ?? (kind === "session" ? "Muted" : "Not monitored")}</Tag>}
           </div>
           {meta && <div className="mt-0.5 text-[11px] text-fg-3">{meta}</div>}
           {lockedReason && <div className="mt-0.5 text-[11px] text-fg-3">{lockedReason}</div>}
@@ -143,7 +150,7 @@ function ScopeRow({
               <Trash2 className="size-3.5" /> Remove data
             </Button>
           )}
-          <Switch checked={on} label={toggleLabel} busy={pending || !!lockedReason} onChange={(v) => toggle.mutate({ kind, value, on: v })} />
+          <Switch checked={on} label={toggleLabel} busy={pending || !!lockedReason} onChange={(v) => toggle.mutate({ kind, value, on: v, project })} />
         </div>
       </div>
       {toggle.isError && <p className="mt-2 text-[11px] text-crit-fg">Couldn't save. Reload the dashboard and try again.</p>}
@@ -153,7 +160,8 @@ function ScopeRow({
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-crit-fg" />
             <div className="text-xs text-fg-2">
               <p className="font-medium text-fg">
-                Permanently delete {purgeWhat} recorded for {title}?
+                Permanently delete {purgeWhat} recorded for {title}
+                {project ? ` in ${basename(project)}` : ""}?
               </p>
               <p className="mt-1">This also removes them from search and the inbox. It can't be undone. The agents' own log files are not touched.</p>
             </div>
@@ -164,7 +172,7 @@ function ScopeRow({
             </Button>
             <button
               type="button"
-              onClick={() => purge.mutate({ kind, value }, { onSuccess: () => setConfirm(false) })}
+              onClick={() => purge.mutate({ kind, value, project }, { onSuccess: () => setConfirm(false) })}
               disabled={purge.isPending}
               className="inline-flex h-7 items-center gap-1.5 rounded-md bg-crit px-2.5 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
             >
@@ -307,30 +315,7 @@ function ProjectsCard({ d }: { d: SettingsData }) {
       <div className="divide-y divide-line border-t border-line">
         {list.length === 0 && <Empty title={q ? "No matching projects" : "No projects yet"} className="py-8" />}
         {shown.map((p) => (
-          <ScopeRow
-            key={p.path}
-            kind="project"
-            value={p.path}
-            icon={p.monitored ? <FolderOpen className="size-4 text-fg-3" /> : <FolderX className="size-4 text-warn-fg" />}
-            title={basename(p.path) || p.path}
-            toggleLabel={`Monitor project ${p.display}`}
-            badges={p.agents.filter(Boolean).map((a) => (
-              <AgentDot key={a} agent={a} />
-            ))}
-            meta={
-              <>
-                <span className="font-mono">{p.display}</span>
-                {p.sessions > 0 && (
-                  <span className="ml-2 tabular-nums">
-                    · {p.sessions} session{p.sessions === 1 ? "" : "s"} · last active {relTime(p.last, now)}
-                  </span>
-                )}
-              </>
-            }
-            monitored={p.monitored}
-            lockedReason={!p.monitored && !p.excluded_by_rule ? "Excluded because a parent folder is excluded." : undefined}
-            purgeWhat={counts(p.sessions, p.events)}
-          />
+          <ProjectRow key={p.path} p={p} now={now} />
         ))}
         {!showAll && !q && list.length > 12 && (
           <button type="button" onClick={() => setShowAll(true)} className="w-full px-4 py-2.5 text-left text-xs text-fg-3 hover:bg-hover hover:text-fg-2">
@@ -339,6 +324,129 @@ function ProjectsCard({ d }: { d: SettingsData }) {
         )}
       </div>
     </Card>
+  );
+}
+
+function ProjectRow({ p, now }: { p: ProjectOption; now: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <ScopeRow
+        kind="project"
+        value={p.path}
+        icon={p.monitored ? <FolderOpen className="size-4 text-fg-3" /> : <FolderX className="size-4 text-warn-fg" />}
+        title={basename(p.path) || p.path}
+        toggleLabel={`Monitor project ${p.display}`}
+        badges={
+          <>
+            {p.agents.filter(Boolean).map((a) => (
+              <AgentDot key={a} agent={a} />
+            ))}
+            {p.rules > 0 && <Tag tone="warn">{p.rules} off here</Tag>}
+          </>
+        }
+        meta={
+          <>
+            <span className="font-mono">{p.display}</span>
+            {p.sessions > 0 && (
+              <span className="ml-2 tabular-nums">
+                · {p.sessions} session{p.sessions === 1 ? "" : "s"} · last active {relTime(p.last, now)}
+              </span>
+            )}
+          </>
+        }
+        monitored={p.monitored}
+        lockedReason={!p.monitored && !p.excluded_by_rule ? "Excluded because a parent folder is excluded." : undefined}
+        purgeWhat={counts(p.sessions, p.events)}
+      />
+      {p.monitored && (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="-mt-1.5 mb-2 ml-11 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-fg-3 hover:bg-hover hover:text-fg-2"
+        >
+          <ChevronRight className={cx("size-3 transition-transform", open && "rotate-90")} />
+          Agents & subagents in this project
+        </button>
+      )}
+      {open && p.monitored && <ProjectAgents path={p.path} />}
+    </div>
+  );
+}
+
+function sourceTag(source: "project" | "user" | "seen") {
+  if (source === "project")
+    return (
+      <Tag tone="accent" title="Defined in this project's .claude/agents folder">
+        this project
+      </Tag>
+    );
+  if (source === "user") return <Tag title="Defined in your own agents folder">yours</Tag>;
+  return null;
+}
+
+/** Per-project switches: an agent or subagent can be off in this project only. */
+function ProjectAgents({ path }: { path: string }) {
+  const q = useQuery({ queryKey: ["project-settings", path], queryFn: () => api.projectSettings(path) });
+  if (q.isLoading)
+    return (
+      <div className="flex items-center gap-2 px-14 pb-3 text-xs text-fg-3">
+        <Loader2 className="size-3.5 animate-spin" /> Loading…
+      </div>
+    );
+  if (!q.data) return <p className="px-14 pb-3 text-xs text-crit-fg">Couldn't load this project's agents.</p>;
+  const agents = sortAgents(q.data.agents.map((a) => a.id)).map((id) => q.data.agents.find((a) => a.id === id)!);
+  return (
+    <div className="mx-4 mb-3 rounded-lg border border-line bg-sunken/40">
+      <p className="border-b border-line px-4 py-2 text-[11px] text-fg-3">
+        Switch an agent or subagent off for <span className="font-mono">{basename(path)}</span> only. Something switched off everywhere stays off here.
+      </p>
+      <div className="divide-y divide-line">
+        {agents.map((a) => {
+          const subs = [...a.subagents].sort((x, y) => (x.source === "project" ? -1 : 0) - (y.source === "project" ? -1 : 0) || y.events - x.events || x.name.localeCompare(y.name));
+          return (
+            <div key={a.id}>
+              <ScopeRow
+                kind="agent"
+                value={a.id}
+                project={path}
+                icon={<AgentMark agent={a.id} />}
+                title={a.name}
+                toggleLabel={`Monitor ${a.name} in ${basename(path)}`}
+                meta={a.sessions ? `${a.sessions} session${a.sessions === 1 ? "" : "s"} here` : "No sessions here yet"}
+                monitored={!a.off_here && a.global_on}
+                offLabel={a.global_on ? "Off in this project" : "Off everywhere"}
+                lockedReason={a.global_on ? undefined : `${a.name} is off for all projects`}
+                purgeWhat={counts(a.sessions, a.events)}
+              />
+              {a.global_on && !a.off_here && subs.length > 0 && (
+                <div className="pb-1">
+                  {subs.map((sa) => (
+                    <ScopeRow
+                      key={sa.name}
+                      kind="subagent"
+                      value={`${a.id}/${sa.name}`}
+                      project={path}
+                      indent
+                      icon={<Bot className="size-4 text-fg-3" />}
+                      title={sa.name}
+                      toggleLabel={`Monitor the ${sa.name} subagent in ${basename(path)}`}
+                      badges={sourceTag(sa.source)}
+                      meta={sa.events ? `${compact(sa.events)} events here` : "Not used here yet"}
+                      monitored={!sa.off_here && sa.global_on}
+                      offLabel={sa.global_on ? "Off in this project" : "Off everywhere"}
+                      lockedReason={sa.global_on ? undefined : "Switched off for all projects (see Agents & subagents)"}
+                      purgeWhat={sa.events ? counts(0, sa.events) : undefined}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
