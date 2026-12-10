@@ -81,6 +81,7 @@ class SummaryThrottle {
       setTimeout(() => {
         this.pending.delete(sid);
         void this.qc.invalidateQueries({ queryKey: keys.summary(sid), refetchType: "active" });
+        void this.qc.invalidateQueries({ queryKey: ["run", sid], refetchType: "active" });
       }, 2000),
     );
   }

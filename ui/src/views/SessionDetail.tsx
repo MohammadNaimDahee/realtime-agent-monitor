@@ -3,6 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
+  Bell,
+  BellOff,
+  Network,
   Bot,
   CheckCircle2,
   ChevronRight,
@@ -22,16 +25,18 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, keys } from "../api";
-import type { AgentEvent, Attention, EventKind, FileStat, Session, SessionSummary, Turn } from "../types";
+import type { AgentEvent, Attention, EventKind, FileStat, Session, SessionSummary, SubagentRun, Turn } from "../types";
 import { agentInfo, basename, compact, dirname, displayStatus, duration, relTime, sessionTitle, shortPath, SEVERITY_RANK, absTime, clock } from "../format";
 import { AgentMark, Button, Card, CardHeader, ContextRing, CopyButton, cx, Empty, Segmented, SeverityIcon, Skeleton, StatusPill, Tag } from "../components/ui";
 import { BarList } from "../components/charts";
 import { EventDetail, EventRow } from "../components/EventView";
 
-type Tab = "summary" | "turns" | "files" | "commands" | "activity";
+type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "activity";
 
-export function SessionDetail({ session: s, now }: { session: Session; now: number }) {
-  const [tab, setTab] = useState<Tab>("summary");
+const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "activity"];
+
+export function SessionDetail({ session: s, now, initialTab }: { session: Session; now: number; initialTab?: string }) {
+  const [tab, setTab] = useState<Tab>(() => (TABS as string[]).includes(initialTab ?? "") ? (initialTab as Tab) : "summary");
   const summary = useQuery({ queryKey: keys.summary(s.id), queryFn: () => api.summary(s.id) });
   const sm = summary.data;
 
@@ -41,6 +46,7 @@ export function SessionDetail({ session: s, now }: { session: Session; now: numb
       <div className="flex items-center gap-1 border-b border-line px-6" role="tablist" aria-label="Session views">
         <TabBtn id="summary" tab={tab} setTab={setTab} label="Summary" />
         <TabBtn id="turns" tab={tab} setTab={setTab} label="Turns" count={sm?.turn_count} />
+        {(sm?.subagent_runs.length ?? 0) > 0 && <TabBtn id="subagents" tab={tab} setTab={setTab} label="Subagents" count={sm?.subagent_runs.length} />}
         <TabBtn id="files" tab={tab} setTab={setTab} label="Files" count={sm?.files.length} />
         <TabBtn id="commands" tab={tab} setTab={setTab} label="Commands" count={sm?.commands} />
         <TabBtn id="activity" tab={tab} setTab={setTab} label="Full activity" />
@@ -56,7 +62,8 @@ export function SessionDetail({ session: s, now }: { session: Session; now: numb
           <Empty title="Couldn't load this session's summary" />
         ) : (
           <>
-            {tab === "summary" && sm && <SummaryTab s={s} sm={sm} now={now} goTurns={() => setTab("turns")} goFiles={() => setTab("files")} />}
+            {tab === "summary" && sm && <SummaryTab s={s} sm={sm} now={now} goTurns={() => setTab("turns")} goFiles={() => setTab("files")} goSubagents={() => setTab("subagents")} />}
+            {tab === "subagents" && sm && <SubagentsTab s={s} sm={sm} now={now} />}
             {tab === "turns" && sm && <TurnsTab s={s} sm={sm} now={now} />}
             {tab === "files" && sm && <FilesTab s={s} files={sm.files} now={now} />}
             {tab === "commands" && sm && <CommandsTab s={s} sm={sm} />}
@@ -138,6 +145,7 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
             </span>
           </div>
         </div>
+        <MuteButton id={s.id} />
         <ContextRing used={s.context_tokens} model={s.model} size={40} />
       </div>
 
@@ -180,6 +188,30 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
   );
 }
 
+/** Stop (or resume) recording this one session. Already-recorded activity is kept. */
+function MuteButton({ id }: { id: string }) {
+  const qc = useQueryClient();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const muted = settings.data?.muted_ids.includes(id) ?? false;
+  const m = useMutation({
+    mutationFn: (mute: boolean) => api.setScope("session", id, !mute),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["settings"] }),
+  });
+  const next = m.isPending ? !m.variables : muted;
+  return (
+    <Button
+      variant="outline"
+      onClick={() => m.mutate(!muted)}
+      disabled={m.isPending || !settings.data}
+      title={muted ? "Record this session again from now on" : "Stop recording this session. What's already recorded is kept."}
+      className={cx(next && "border-warn/40 text-warn-fg")}
+    >
+      {next ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
+      {next ? "Muted · resume" : "Mute session"}
+    </Button>
+  );
+}
+
 function Metric({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "warn" }) {
   return (
     <div className="rounded-lg border border-line bg-sunken/60 px-3 py-2">
@@ -192,7 +224,7 @@ function Metric({ label, value, sub, tone }: { label: string; value: React.React
 
 // ---------- summary ----------
 
-function SummaryTab({ s, sm, now, goTurns, goFiles }: { s: Session; sm: SessionSummary; now: number; goTurns: () => void; goFiles: () => void }) {
+function SummaryTab({ s, sm, now, goTurns, goFiles, goSubagents }: { s: Session; sm: SessionSummary; now: number; goTurns: () => void; goFiles: () => void; goSubagents: () => void }) {
   const offset = turnOffset(sm);
   const recentTurns = sm.turns
     .map((t, i) => ({ t, n: t.prompt ? offset + sm.turns.slice(0, i + 1).filter((x) => x.prompt).length : 0 }))
@@ -211,6 +243,34 @@ function SummaryTab({ s, sm, now, goTurns, goFiles }: { s: Session; sm: SessionS
               <Exchange icon={<Bot className="size-3.5 text-fg-2" />} label="Agent replied" ev={sm.outcome} now={now} />
             </div>
           </Card>
+
+          {sm.subagent_runs.length > 0 && (
+            <Card>
+              <CardHeader
+                icon={<Network className="size-4" />}
+                title="Subagents"
+                subtitle={`${sm.subagent_runs.length} run${sm.subagent_runs.length > 1 ? "s" : ""} launched by the main agent`}
+                actions={
+                  <Button size="xs" onClick={goSubagents}>
+                    Open
+                  </Button>
+                }
+              />
+              <div className="divide-y divide-line border-t border-line">
+                {[...sm.subagent_runs]
+                  .reverse()
+                  .slice(0, 4)
+                  .map((r) => (
+                    <button key={r.id} type="button" onClick={goSubagents} className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-hover">
+                      <RunStatus r={r} s={s} now={now} />
+                      <span className="shrink-0 text-xs font-medium text-fg">{r.name}</span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-fg-2">{r.description ?? "—"}</span>
+                      <span className="shrink-0 text-[11px] tabular-nums text-fg-3">{relTime(r.end, now)}</span>
+                    </button>
+                  ))}
+              </div>
+            </Card>
+          )}
 
           <Card>
             <CardHeader
@@ -275,7 +335,6 @@ function SummaryTab({ s, sm, now, goTurns, goFiles }: { s: Session; sm: SessionS
             <CardHeader icon={<Wrench className="size-4" />} title="Tools used" subtitle={sm.commands ? `plus ${sm.commands.toLocaleString()} shell commands` : undefined} />
             <div className="px-4 pb-4">
               {sm.tools.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <BarList rows={sm.tools.slice(0, 8).map((t) => ({ key: t.name, label: t.name, value: t.n }))} />}
-              {sm.subagents.length > 0 && <p className="mt-3 text-[11px] text-fg-3">{sm.subagents.length} subagent{sm.subagents.length > 1 ? "s" : ""} launched</p>}
             </div>
           </Card>
         </div>
@@ -483,6 +542,124 @@ function TurnSteps({ sessionId, from, to }: { sessionId: string; from: number; t
   return (
     <div className="border-t border-line px-2 py-2">
       {rows.length >= 500 && <p className="px-2 pb-1 text-[11px] text-fg-3">Showing the first 500 steps of this turn.</p>}
+      {rows.map((e) => (
+        <EventRow key={e.id} ev={e} result={results.get(e.id)} compact />
+      ))}
+    </div>
+  );
+}
+
+// ---------- subagents ----------
+
+function Chip({ children, icon, tone }: { children: React.ReactNode; icon?: React.ReactNode; tone?: "warn" | "crit" }) {
+  return (
+    <Tag tone={tone}>
+      {icon}
+      {children}
+    </Tag>
+  );
+}
+
+/** A run still has no report and was active in the last two minutes of a working session. */
+function runActive(r: SubagentRun, s: Session, now: number) {
+  return !r.outcome && displayStatus(s, now) === "working" && now - r.end < 120_000;
+}
+
+function RunStatus({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
+  if (runActive(r, s, now))
+    return (
+      <span className="relative flex size-2 shrink-0" title="Running">
+        <span className="absolute inline-flex size-full animate-ping rounded-full bg-accent opacity-60" />
+        <span className="relative inline-flex size-2 rounded-full bg-accent" />
+      </span>
+    );
+  if (r.failed || r.errors) return <span className="size-2 shrink-0 rounded-full bg-warn" title="Finished with errors" />;
+  return <span className="size-2 shrink-0 rounded-full bg-good" title="Finished" />;
+}
+
+function SubagentsTab({ s, sm, now }: { s: Session; sm: SessionSummary; now: number }) {
+  const runs = [...sm.subagent_runs].reverse();
+  const byName = new Map<string, number>();
+  for (const r of runs) byName.set(r.name, (byName.get(r.name) ?? 0) + 1);
+  const active = runs.filter((r) => runActive(r, s, now)).length;
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-5xl space-y-3 p-6">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-fg-3">
+          <span>
+            {runs.length} run{runs.length > 1 ? "s" : ""}
+            {active > 0 && <span className="text-accent-fg"> · {active} running</span>}
+          </span>
+          <span aria-hidden>·</span>
+          {[...byName].map(([n, c]) => (
+            <Tag key={n}>
+              {n} × {c}
+            </Tag>
+          ))}
+        </div>
+        {runs.map((r) => (
+          <RunCard key={r.id} r={r} s={s} now={now} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RunCard({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
+  const [open, setOpen] = useState(false);
+  const running = runActive(r, s, now);
+  return (
+    <article className={cx("rounded-xl border bg-panel", running ? "border-accent/40" : "border-line")}>
+      <div className="px-4 py-3">
+        <div className="flex items-center gap-2.5">
+          <RunStatus r={r} s={s} now={now} />
+          <Network className="size-4 shrink-0 text-fg-3" />
+          <span className="text-[13px] font-semibold text-fg">{r.name}</span>
+          {running ? <Tag tone="accent">Running</Tag> : r.failed || r.errors ? <Tag tone="warn">Errors</Tag> : <Tag tone="good">Done</Tag>}
+          <span className="ml-auto shrink-0 text-[11px] tabular-nums text-fg-3" title={absTime(r.start)}>
+            {clock(r.start)} · {duration(Math.max(0, r.end - r.start))}
+          </span>
+        </div>
+        {r.description && <p className="mt-1.5 text-xs text-fg-2">{r.description}</p>}
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {r.tools > 0 && <Chip icon={<Wrench className="size-3" />}>{r.tools} tool calls</Chip>}
+          {r.commands > 0 && <Chip icon={<Terminal className="size-3" />}>{r.commands} commands</Chip>}
+          {r.failed > 0 && <Chip tone="crit">{r.failed} failed</Chip>}
+          {r.edits > 0 && <Chip icon={<FileCode2 className="size-3" />}>{r.edits} edits</Chip>}
+          {r.errors > 0 && <Chip tone="crit">{r.errors} errors</Chip>}
+          {r.flagged > 0 && <Chip tone="warn">{r.flagged} flagged</Chip>}
+          {r.files.slice(0, 4).map((f) => (
+            <Chip key={f}>{basename(f)}</Chip>
+          ))}
+        </div>
+        {r.outcome && (
+          <div className="mt-2.5 rounded-lg border border-line bg-sunken/50 px-3 py-2 text-xs text-fg-2">
+            <span className="mr-1.5 text-[10px] font-medium uppercase tracking-wider text-fg-3">Reported</span>
+            {r.outcome.summary}
+          </div>
+        )}
+      </div>
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-b-xl border-t border-line px-4 py-2 text-[11px] font-medium text-fg-3 hover:bg-hover hover:text-fg-2">
+        <ChevronRight className={cx("size-3.5 transition-transform", open && "rotate-90")} />
+        {open ? "Hide activity" : `Show activity (${r.events})`}
+      </button>
+      {open && <RunSteps sessionId={s.id} run={r.id} />}
+    </article>
+  );
+}
+
+function RunSteps({ sessionId, run }: { sessionId: string; run: string }) {
+  const q = useQuery({ queryKey: ["run", sessionId, run], queryFn: () => api.events(sessionId, { subagent: run, limit: 500 }), staleTime: 10_000 });
+  const { rows, results } = useMemo(() => attachResults(q.data ?? [], false), [q.data]);
+  if (q.isLoading)
+    return (
+      <div className="flex items-center gap-2 px-4 pb-3 text-xs text-fg-3">
+        <Loader2 className="size-3.5 animate-spin" /> Loading activity…
+      </div>
+    );
+  return (
+    <div className="border-t border-line px-2 py-2">
+      {rows.length >= 500 && <p className="px-2 pb-1 text-[11px] text-fg-3">Showing the first 500 steps.</p>}
       {rows.map((e) => (
         <EventRow key={e.id} ev={e} result={results.get(e.id)} compact />
       ))}

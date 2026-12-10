@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ListFilter, Search as SearchIcon, Sparkles } from "lucide-react";
+import { ListFilter, Network, Search as SearchIcon, Sparkles } from "lucide-react";
 import { api, keys } from "../api";
 import type { Session } from "../types";
 import { basename, compact, displayStatus, isActive, relTime, sessionTitle, localDay } from "../format";
@@ -10,9 +10,12 @@ import { SessionDetail } from "./SessionDetail";
 
 type Filter = "all" | "active" | "attention";
 
-export function Sessions({ selected, onSelect, agentFilter }: { selected: string | null; onSelect: (id: string | null, replace?: boolean) => void; agentFilter: string | null }) {
+export function Sessions({ selected, tab, onSelect, agentFilter }: { selected: string | null; tab?: string; onSelect: (id: string | null, replace?: boolean) => void; agentFilter: string | null }) {
   const now = useNow(10_000);
   const sessions = useQuery({ queryKey: keys.sessions, queryFn: api.sessions });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const muted = useMemo(() => new Set(settings.data?.muted_ids ?? []), [settings.data]);
+  const subCounts = useQuery({ queryKey: ["subagent-counts"], queryFn: api.subagentCounts, staleTime: 15_000, refetchInterval: 30_000 });
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
 
@@ -102,7 +105,7 @@ export function Sessions({ selected, onSelect, agentFilter }: { selected: string
                 {g.label} <span className="ml-1 tabular-nums font-normal">{g.items.length}</span>
               </div>
               {g.items.map((s) => (
-                <SessionItem key={s.id} s={s} now={now} selected={s.id === selected} onClick={() => onSelect(s.id)} />
+                <SessionItem key={s.id} s={s} now={now} selected={s.id === selected} onClick={() => onSelect(s.id)} muted={muted.has(s.id)} subagents={subCounts.data?.[s.id]?.n ?? 0} />
               ))}
             </div>
           ))}
@@ -110,7 +113,7 @@ export function Sessions({ selected, onSelect, agentFilter }: { selected: string
       </aside>
       <section className="min-w-0 flex-1">
         {current ? (
-          <SessionDetail key={current.id} session={current} now={now} />
+          <SessionDetail key={current.id} session={current} now={now} initialTab={tab} />
         ) : (
           <Empty icon={<Sparkles className="size-5" />} title="Pick a session" className="h-full">
             Select a session on the left to see what was asked, what the agent did and what came of it.
@@ -121,7 +124,7 @@ export function Sessions({ selected, onSelect, agentFilter }: { selected: string
   );
 }
 
-function SessionItem({ s, now, selected, onClick }: { s: Session; now: number; selected: boolean; onClick: () => void }) {
+function SessionItem({ s, now, selected, onClick, muted, subagents }: { s: Session; now: number; selected: boolean; onClick: () => void; muted: boolean; subagents: number }) {
   const st = displayStatus(s, now);
   return (
     <button
@@ -138,6 +141,13 @@ function SessionItem({ s, now, selected, onClick }: { s: Session; now: number; s
         <span className="flex items-center gap-2">
           <span className="truncate text-[13px] font-medium text-fg">{sessionTitle(s)}</span>
           {s.open_attention > 0 && <Tag tone="warn">{s.open_attention}</Tag>}
+          {subagents > 0 && (
+            <Tag title={`${subagents} subagent run${subagents > 1 ? "s" : ""}`}>
+              <Network className="size-3" />
+              {subagents}
+            </Tag>
+          )}
+          {muted && <Tag title="Not recording new activity">muted</Tag>}
         </span>
         <span className="mt-1 flex items-center gap-1.5 text-[11px] text-fg-3">
           <StatusDot status={st} />

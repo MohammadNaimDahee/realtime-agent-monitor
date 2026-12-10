@@ -13,12 +13,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use fleetperch_adapters::Adapter;
+use fleetperch_core::scope::ScopeKind;
 use fleetperch_core::store::{EventFilter, IngestOutcome, Store};
 use fleetperch_core::{brand, now_ms, AttentionStatus, Batch, LiveMessage, Severity};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 
 pub struct AppState {
@@ -28,15 +29,28 @@ pub struct AppState {
     pub port: u16,
     pub notify: bool,
     pub adapters: Vec<Box<dyn Adapter>>,
+    /// Agents the user switched off in settings (mirrors the store).
+    disabled: RwLock<BTreeSet<String>>,
+    /// How far back to catch up when an agent is switched back on.
+    pub import_days: u64,
     last_notified: Mutex<HashMap<String, i64>>,
 }
 
 pub type Shared = Arc<AppState>;
 
 impl AppState {
-    pub fn new(store: Arc<Mutex<Store>>, token: String, port: u16, notify: bool) -> Self {
+    pub fn new(
+        store: Arc<Mutex<Store>>,
+        token: String,
+        port: u16,
+        notify: bool,
+        import_days: u64,
+    ) -> Self {
         let (live, _) = broadcast::channel(4096);
+        let disabled = lock(&store).scope().agents_off.clone();
         Self {
+            disabled: RwLock::new(disabled),
+            import_days,
             store,
             live,
             token,
@@ -45,6 +59,15 @@ impl AppState {
             adapters: fleetperch_adapters::all(),
             last_notified: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Whether the user wants this agent monitored.
+    pub fn monitored(&self, agent: &str) -> bool {
+        !self
+            .disabled
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(agent)
     }
 
     /// Broadcast an ingest outcome to dashboards and raise desktop notifications.
@@ -107,6 +130,10 @@ pub fn router(state: Shared) -> Router {
         .route("/activity", get(activity))
         .route("/events/recent", get(recent_events))
         .route("/agents", get(agents))
+        .route("/settings", get(settings))
+        .route("/subagents/counts", get(subagent_counts))
+        .route("/scope", post(set_scope))
+        .route("/scope/purge", post(purge_scope))
         .route("/hooks/{agent}", post(hook));
     Router::new()
         .nest("/api", api)
@@ -214,6 +241,8 @@ struct EventsQuery {
     to: Option<i64>,
     /// `1`: summaries and small flags only; load an event in full with `/api/events/{id}`.
     light: Option<u8>,
+    /// Only activity inside this subagent run.
+    subagent: Option<String>,
 }
 
 async fn events(
@@ -230,10 +259,21 @@ async fn events(
             to_ts: q.to,
             limit,
             light: q.light == Some(1),
+            subagent_run: q.subagent.as_deref(),
         })
     })
     .await?;
     Ok(Json(rows).into_response())
+}
+
+/// `{ session_id: { "n": launches, "last": ts } }` for the session list.
+async fn subagent_counts(State(st): State<Shared>) -> ApiResult {
+    let rows = with_store(&st, |s| s.subagent_counts()).await?;
+    let map: serde_json::Map<String, Value> = rows
+        .into_iter()
+        .map(|(id, n, last)| (id, json!({ "n": n, "last": last })))
+        .collect();
+    Ok(Json(map).into_response())
 }
 
 async fn summary(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult {
@@ -338,9 +378,189 @@ async fn agents(State(st): State<Shared>) -> Json<Value> {
     Json(Value::Array(
         st.adapters
             .iter()
-            .map(|a| json!({ "id": a.id(), "name": a.display_name(), "detected": a.detect() }))
+            .map(|a| json!({ "id": a.id(), "name": a.display_name(), "detected": a.detect(), "enabled": st.monitored(a.id()) }))
             .collect(),
     ))
+}
+
+/// Everything the settings page shows: the monitoring scope and what can be scoped.
+async fn settings(State(st): State<Shared>) -> ApiResult {
+    let (counts, options, scope, muted) = with_store(&st, |s| {
+        let scope = s.scope().clone();
+        let mut muted = Vec::new();
+        for id in &scope.sessions_muted {
+            if let Some(x) = s.session(id)? {
+                muted.push(x);
+            }
+        }
+        Ok((s.agent_counts()?, s.scope_options()?, scope, muted))
+    })
+    .await?;
+    let home = dirs_home();
+    let agents: Vec<Value> = st
+        .adapters
+        .iter()
+        .map(|a| {
+            let (sessions, events) = counts
+                .iter()
+                .find(|(id, _, _)| id == a.id())
+                .map(|(_, s, e)| (*s, *e))
+                .unwrap_or((0, 0));
+            // Subagents seen in recorded data, plus ones defined but not yet used.
+            let mut subs: Vec<Value> = options
+                .subagents
+                .iter()
+                .filter(|(ag, _, _)| ag == a.id())
+                .map(|(_, name, n)| json!({ "name": name, "events": n, "defined": false }))
+                .collect();
+            for name in a.known_subagents() {
+                match subs.iter_mut().find(|x| x["name"] == name.as_str()) {
+                    Some(x) => x["defined"] = json!(true),
+                    None => subs.push(json!({ "name": name, "events": 0, "defined": true })),
+                }
+            }
+            for key in &scope.subagents_off {
+                if let Some(name) = key.strip_prefix(&format!("{}/", a.id())) {
+                    if !subs.iter().any(|x| x["name"] == name) {
+                        subs.push(json!({ "name": name, "events": 0, "defined": false }));
+                    }
+                }
+            }
+            for x in subs.iter_mut() {
+                let name = x["name"].as_str().unwrap_or_default().to_owned();
+                x["monitored"] = json!(scope.subagent_on(a.id(), &name));
+            }
+            json!({
+                "id": a.id(),
+                "name": a.display_name(),
+                "detected": a.detect(),
+                "enabled": scope.agent_on(a.id()),
+                "log_roots": a.log_roots().iter().map(|r| tilde(&r.to_string_lossy(), home.as_deref())).collect::<Vec<_>>(),
+                "sessions": sessions,
+                "events": events,
+                "subagents": subs,
+            })
+        })
+        .collect();
+    let mut projects: Vec<Value> = options
+        .projects
+        .iter()
+        .map(|p| {
+            json!({
+                "path": p.path, "display": tilde(&p.path, home.as_deref()),
+                "sessions": p.sessions, "events": p.events, "agents": p.agents, "last": p.last,
+                "monitored": !scope.project_excluded(&p.path),
+                "excluded_by_rule": scope.projects_off.contains(p.path.trim_end_matches(['/', '\\'])),
+            })
+        })
+        .collect();
+    // Excluded folders that have no recorded sessions (e.g. added by hand).
+    for path in &scope.projects_off {
+        if !options
+            .projects
+            .iter()
+            .any(|p| p.path.trim_end_matches(['/', '\\']) == path)
+        {
+            projects.push(json!({
+                "path": path, "display": tilde(path, home.as_deref()), "sessions": 0, "events": 0,
+                "agents": [], "last": 0, "monitored": false, "excluded_by_rule": true,
+            }));
+        }
+    }
+    let mut models: Vec<Value> = options
+        .models
+        .iter()
+        .map(|(agent, model, sessions, events)| {
+            json!({ "agent": agent, "model": model, "sessions": sessions, "events": events,
+                    "monitored": !scope.models_off.contains(model) })
+        })
+        .collect();
+    for m in &scope.models_off {
+        if !options.models.iter().any(|(_, x, _, _)| x == m) {
+            models.push(
+                json!({ "agent": "", "model": m, "sessions": 0, "events": 0, "monitored": false }),
+            );
+        }
+    }
+    let muted_ids: Vec<&String> = scope.sessions_muted.iter().collect();
+    Ok(Json(json!({
+        "agents": agents,
+        "projects": projects,
+        "models": models,
+        "muted_sessions": muted,
+        "muted_ids": muted_ids,
+        "version": env!("CARGO_PKG_VERSION"),
+        "port": st.port,
+        "notify": st.notify,
+        "import_days": st.import_days,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct ScopeChange {
+    kind: ScopeKind,
+    value: String,
+    /// `true`: monitor it; `false`: switch it off / exclude / mute.
+    monitored: bool,
+}
+
+/// Include or exclude an agent, subagent, project, model or session.
+async fn set_scope(State(st): State<Shared>, body: Bytes) -> ApiResult {
+    let Ok(c) = serde_json::from_slice::<ScopeChange>(&body) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    let agent_idx = (c.kind == ScopeKind::Agent)
+        .then(|| st.adapters.iter().position(|a| a.id() == c.value))
+        .flatten();
+    if c.kind == ScopeKind::Agent && agent_idx.is_none() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let was_on = st.monitored(&c.value);
+    let (kind, value, on) = (c.kind, c.value.clone(), c.monitored);
+    let scope = with_store(&st, move |s| s.set_scope(kind, &value, on)).await?;
+    *st.disabled.write().unwrap_or_else(|e| e.into_inner()) = scope.agents_off.clone();
+    if let (Some(i), true, false) = (agent_idx, c.monitored, was_on) {
+        // Catch up on what was written while the agent was off, as on first start.
+        let st2 = st.clone();
+        tokio::spawn(async move {
+            let age = std::time::Duration::from_secs(st2.import_days * 86_400);
+            crate::scan_adapter(&st2, i, Some(age)).await;
+        });
+    }
+    Ok(Json(scope).into_response())
+}
+
+#[derive(Deserialize)]
+struct PurgeRequest {
+    kind: ScopeKind,
+    value: String,
+}
+
+/// Permanently delete what was recorded for one agent, subagent, project, model or session.
+async fn purge_scope(State(st): State<Shared>, body: Bytes) -> ApiResult {
+    let Ok(r) = serde_json::from_slice::<PurgeRequest>(&body) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    if r.value.trim().is_empty() {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
+    let (sessions, events) = with_store(&st, move |s| s.purge(r.kind, &r.value)).await?;
+    let _ = st.live.send(Arc::from(r#"{"type":"resync"}"#));
+    Ok(Json(json!({ "sessions_removed": sessions, "events_removed": events })).into_response())
+}
+
+fn dirs_home() -> Option<String> {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
+}
+
+fn tilde(p: &str, home: Option<&str>) -> String {
+    match home {
+        Some(h) if !h.is_empty() && p.starts_with(h) => format!("~{}", &p[h.len()..]),
+        _ => p.to_owned(),
+    }
 }
 
 /// Hook payloads from `fleetperch hook <agent>`.
@@ -348,6 +568,10 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
     let Some(adapter) = st.adapters.iter().find(|a| a.id() == agent) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
+    if !st.monitored(adapter.id()) {
+        // Switched off in settings: accept and drop, so the agent's hook never errors.
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };

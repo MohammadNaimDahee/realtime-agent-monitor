@@ -74,6 +74,11 @@ export function EventRow({ ev, result, compact = false }: { ev: AgentEvent; resu
           <KindIcon kind={ev.kind} />
         </span>
         <span className={cx("min-w-0 flex-1 text-[13px] leading-5", compact ? "truncate" : "line-clamp-2 break-words", isPrompt ? "text-fg font-medium" : system ? "text-fg-3 italic" : ev.kind === "command_exec" ? "font-mono text-[12px] text-fg" : ev.kind === "thinking" ? "text-fg-3 italic" : "text-fg-2")}>
+          {typeof ev.payload.subagent === "string" && ev.kind !== "subagent_start" && (
+            <span className="mr-1.5 inline-flex rounded bg-sunken px-1 py-px align-[1px] font-sans text-[10px] font-medium not-italic text-fg-3 ring-1 ring-line" title="Done by a subagent">
+              {ev.payload.subagent}
+            </span>
+          )}
           {ev.kind === "command_exec" && <span className="text-good-fg select-none mr-1.5">$</span>}
           {ev.summary || KIND_LABEL[ev.kind]}
         </span>

@@ -43,6 +43,41 @@ impl Adapter for ClaudeCode {
         path.extension().is_some_and(|e| e == "jsonl")
     }
 
+    fn known_subagents(&self) -> Vec<String> {
+        // User-level agent definitions: ~/.claude/agents/<name>.md (frontmatter `name:` wins).
+        let Some(dir) = self
+            .log_roots()
+            .first()
+            .and_then(|r| r.parent())
+            .map(|b| b.join("agents"))
+        else {
+            return Vec::new();
+        };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+            .filter_map(|e| {
+                let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+                let front_name = text
+                    .strip_prefix("---")
+                    .and_then(|t| t.split("\n---").next())
+                    .and_then(|fm| {
+                        fm.lines()
+                            .find_map(|l| l.trim().strip_prefix("name:"))
+                            .map(|n| n.trim().trim_matches(['"', '\'']).to_owned())
+                    })
+                    .filter(|n| !n.is_empty());
+                front_name.or_else(|| e.path().file_stem()?.to_str().map(str::to_owned))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     fn parse_line(&self, path: &Path, line: &str, ctx: &mut Value) -> Batch {
         let Ok(rec) = serde_json::from_str::<Value>(line) else {
             return Batch::default();
@@ -52,6 +87,86 @@ impl Adapter for ClaudeCode {
 
     fn handle_hook(&self, payload: &Value, now: i64) -> Batch {
         parse_hook(payload, now)
+    }
+}
+
+/// Which subagent run a transcript file belongs to.
+struct SubagentRun {
+    /// Its type, e.g. `Explore` or a user-defined agent name.
+    name: String,
+    /// Stable id of this run (from the file name `agent-<id>.jsonl`).
+    run: String,
+    /// What it was asked to do, when the metadata says.
+    description: Option<String>,
+    /// Event id of the main session's tool call that launched it.
+    launch: Option<String>,
+}
+
+/// Subagent transcripts live in `<project>/<session>/subagents/agent-<id>.jsonl`, next to an
+/// `agent-<id>.meta.json` whose `agentType` names the subagent (e.g. `Explore`). The metadata is
+/// read once per file and cached in the file's context; main-session files return `None`.
+fn subagent_run(path: &Path, ctx: &mut Value) -> Option<SubagentRun> {
+    let dir = path.parent()?;
+    if dir.file_name()? != "subagents" {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let run = stem.strip_prefix("agent-").unwrap_or(stem).to_owned();
+    if let Some(n) = ctx.get("subagent").and_then(Value::as_str) {
+        return Some(SubagentRun {
+            name: n.to_owned(),
+            run,
+            description: ctx
+                .get("subagent_desc")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            launch: ctx
+                .get("subagent_launch")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        });
+    }
+    let meta = std::fs::read(dir.join(format!("{stem}.meta.json")))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let name = meta.as_ref().and_then(|v| {
+        v.get("agentType")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    });
+    let description = meta
+        .as_ref()
+        .and_then(|v| v.get("description").and_then(Value::as_str))
+        .map(|d| one_line(d, 160));
+    let launch = meta
+        .as_ref()
+        .and_then(|v| v.get("toolUseId").and_then(Value::as_str))
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("cc:tool:{t}"));
+    match name {
+        Some(n) => {
+            ctx["subagent"] = json!(n);
+            if let Some(d) = &description {
+                ctx["subagent_desc"] = json!(d);
+            }
+            if let Some(l) = &launch {
+                ctx["subagent_launch"] = json!(l);
+            }
+            Some(SubagentRun {
+                name: n,
+                run,
+                description,
+                launch,
+            })
+        }
+        // Metadata not written (yet): label it generically and look again on the next line.
+        None => Some(SubagentRun {
+            name: "subagent".to_owned(),
+            run,
+            description: None,
+            launch: None,
+        }),
     }
 }
 
@@ -95,17 +210,32 @@ fn parse_record(path: &Path, rec: &Value, ctx: &mut Value) -> Batch {
     patch.source_path = Some(path.to_string_lossy().into_owned());
     patch.ts = Some(ts);
     let msg = rec.get("message").cloned().unwrap_or(Value::Null);
-    if ty == "assistant" {
+    // A subagent may run on another model: only the main agent's model names the session.
+    if ty == "assistant"
+        && !sidechain
+        && path.parent().and_then(|d| d.file_name()) != Some("subagents".as_ref())
+    {
         patch.model = s(&msg, "model")
             .filter(|m| !m.starts_with('<'))
             .map(str::to_owned);
     }
 
+    let subagent = subagent_run(path, ctx);
     let base = |idx: usize| format!("cc:{uuid}:{idx}");
     let mk = |id: String, kind, summary: String, payload: Value| {
         let mut payload = payload;
         if sidechain {
             payload["sidechain"] = json!(true);
+        }
+        if let Some(r) = &subagent {
+            payload["subagent"] = json!(r.name);
+            payload["subagent_run"] = json!(r.run);
+            if let Some(d) = &r.description {
+                payload["subagent_desc"] = json!(d);
+            }
+            if let Some(l) = &r.launch {
+                payload["subagent_launch"] = json!(l);
+            }
         }
         Event::new(id, sid, ID, ts, kind, summary, payload)
     };
@@ -347,6 +477,17 @@ fn tool_use_event(
                 json!({ "tool": name, "path": path, "edits": edits, "create": name == "Write" }),
             )
         }
+        // A subagent hands its final report back to the main agent through this tool: it is
+        // the subagent's answer, so record it as its message.
+        "SubagentHandback" => {
+            let text = s(&input, "message").unwrap_or("");
+            mk(
+                id,
+                EventKind::AssistantMessage,
+                one_line(text, 200),
+                json!({ "text": cap(text), "handback": true }),
+            )
+        }
         "Task" | "Agent" => {
             let desc = s(&input, "description").unwrap_or("");
             let kind = s(&input, "subagent_type").unwrap_or("agent");
@@ -354,7 +495,9 @@ fn tool_use_event(
                 id,
                 EventKind::SubagentStart,
                 format!("{kind}: {}", one_line(desc, 160)),
-                json!({ "tool": name, "input": input }),
+                // Tagged with the subagent it launches, so switching that subagent off also
+                // hides its launch line.
+                json!({ "tool": name, "input": input, "subagent": kind }),
             )
         }
         n if n.starts_with("mcp__") => {
@@ -496,5 +639,65 @@ fn human_duration(ms: i64) -> String {
         format!("{}m {}s", s / 60, s % 60)
     } else {
         format!("{}h {}m", s / 3600, (s % 3600) / 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Adapter;
+
+    fn line(sid: &str, uuid: &str, text: &str) -> String {
+        json!({
+            "type": "assistant", "sessionId": sid, "uuid": uuid, "isSidechain": true,
+            "timestamp": "2026-12-10T10:00:00Z", "cwd": "/w/p",
+            "message": { "id": format!("m-{uuid}"), "model": "m", "content": [{ "type": "text", "text": text }] }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn tags_subagent_events_from_meta_file() {
+        let dir = std::env::temp_dir().join(format!("fp-cc-sub-{}", std::process::id()));
+        let sub = dir.join("proj").join("s1").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("agent-abc.jsonl");
+        std::fs::write(
+            sub.join("agent-abc.meta.json"),
+            r#"{"agentType":"Explore","description":"Find the parser","toolUseId":"toolu_9"}"#,
+        )
+        .unwrap();
+
+        let a = ClaudeCode::default();
+        let mut ctx = Value::Null;
+        let b = a.parse_line(&file, &line("s1", "u1", "found it"), &mut ctx);
+        assert!(!b.events.is_empty());
+        assert!(b.events.iter().all(|e| e.payload["subagent"] == "Explore"));
+        assert_eq!(ctx["subagent"], "Explore", "cached per file");
+        let e = &b.events[0];
+        assert_eq!(e.payload["subagent_run"], "abc");
+        assert_eq!(e.payload["subagent_desc"], "Find the parser");
+        assert_eq!(e.payload["subagent_launch"], "cc:tool:toolu_9");
+
+        // The handback tool call is the subagent's report.
+        let handback = json!({
+            "type": "assistant", "sessionId": "s1", "uuid": "u3", "isSidechain": true,
+            "timestamp": "2026-12-10T10:00:05Z",
+            "message": { "id": "m3", "model": "m", "content": [{ "type": "tool_use", "id": "toolu_h", "name": "SubagentHandback", "input": { "message": "Parser is in src/parse.rs" } }] }
+        });
+        let b = a.parse_line(&file, &handback.to_string(), &mut ctx);
+        let e = b
+            .events
+            .iter()
+            .find(|e| e.kind == EventKind::AssistantMessage)
+            .unwrap();
+        assert_eq!(e.summary, "Parser is in src/parse.rs");
+
+        // Main-session transcripts are not tagged.
+        let main = dir.join("proj").join("s1.jsonl");
+        let mut ctx2 = Value::Null;
+        let b = a.parse_line(&main, &line("s1", "u2", "hi"), &mut ctx2);
+        assert!(b.events.iter().all(|e| e.payload.get("subagent").is_none()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

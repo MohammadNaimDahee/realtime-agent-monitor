@@ -5,6 +5,7 @@ pub mod brand;
 pub mod redact;
 pub mod rules;
 pub mod schema;
+pub mod scope;
 pub mod store;
 pub mod summary;
 

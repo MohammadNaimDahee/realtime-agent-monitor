@@ -4,9 +4,11 @@
 use crate::redact;
 use crate::rules::RulesEngine;
 use crate::schema::*;
+use crate::scope::{Scope, ScopeKind};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 /// Rules only raise attention for events this recent; importing history must not flood the inbox.
@@ -81,7 +83,16 @@ const MIGRATIONS: &[&str] = &[
     r#"
     CREATE INDEX events_ts ON events(ts);
     "#,
+    // 3: user settings (which agents to monitor, …), JSON values by key
+    r#"
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    "#,
 ];
+
+const SCOPE_KEY: &str = "monitor.scope";
 
 /// Everything that changed because of one `ingest` call; the daemon broadcasts it.
 #[derive(Debug, Default)]
@@ -100,6 +111,7 @@ impl IngestOutcome {
 pub struct Store {
     conn: Connection,
     rules: RulesEngine,
+    scope: Scope,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -119,6 +131,25 @@ pub struct UsageRow {
     pub cache_write: i64,
 }
 
+/// Values the settings page can scope, with how much was recorded for each.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct ScopeOptions {
+    /// (agent, subagent, events)
+    pub subagents: Vec<(String, String, i64)>,
+    pub projects: Vec<ProjectOption>,
+    /// (agent, model, sessions, events)
+    pub models: Vec<(String, String, i64, i64)>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ProjectOption {
+    pub path: String,
+    pub sessions: i64,
+    pub events: i64,
+    pub agents: Vec<String>,
+    pub last: i64,
+}
+
 /// Small flags kept in "light" event lists instead of the full payload.
 const LIGHT_PAYLOAD: &str = "json_object(
     'exit_code', json_extract(payload, '$.exit_code'),
@@ -126,6 +157,8 @@ const LIGHT_PAYLOAD: &str = "json_object(
     'tool', json_extract(payload, '$.tool'),
     'path', json_extract(payload, '$.path'),
     'system', json_extract(payload, '$.system'),
+    'subagent', json_extract(payload, '$.subagent'),
+    'subagent_run', json_extract(payload, '$.subagent_run'),
     'light', 1)";
 
 #[derive(Debug, Default)]
@@ -136,6 +169,8 @@ pub struct EventFilter<'a> {
     pub to_ts: Option<i64>,
     pub limit: i64,
     pub light: bool,
+    /// Only activity inside this subagent run.
+    pub subagent_run: Option<&'a str>,
 }
 
 /// Event counts per time bucket, agent and kind (for the activity charts).
@@ -166,8 +201,10 @@ impl Store {
         let mut s = Self {
             conn,
             rules: RulesEngine::new(),
+            scope: Scope::default(),
         };
         s.migrate()?;
+        s.scope = s.load_scope()?;
         Ok(s)
     }
 
@@ -187,6 +224,9 @@ impl Store {
 
     /// Persist a batch: redact, upsert sessions, insert new events (idempotent), run rules.
     pub fn ingest(&mut self, mut batch: Batch, now: i64) -> Result<IngestOutcome> {
+        if self.scope != Scope::default() {
+            self.apply_scope(&mut batch)?;
+        }
         let mut out = IngestOutcome::default();
         let mut touched: Vec<String> = Vec::new();
         let tx = self.conn.transaction()?;
@@ -294,6 +334,15 @@ impl Store {
         Ok(out)
     }
 
+    /// Subagent launches per session: (session id, launches, last launch time).
+    pub fn subagent_counts(&self) -> Result<Vec<(String, i64, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT session_id, COUNT(*), MAX(ts) FROM events WHERE kind = 'subagent_start' GROUP BY session_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn sessions(&self, limit: i64) -> Result<Vec<Session>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "{SESSION_SELECT} ORDER BY s.last_event_at DESC LIMIT ?1"
@@ -332,6 +381,7 @@ impl Store {
         let sql = format!(
             "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, {payload}, severity FROM events
              WHERE session_id = ?1 AND kind != 'usage' AND seq < ?2 AND ts >= ?3 AND ts <= ?4
+               AND (?6 IS NULL OR json_extract(payload, '$.subagent_run') = ?6)
              ORDER BY ts DESC, seq DESC LIMIT ?5"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
@@ -342,7 +392,8 @@ impl Store {
                     f.before_seq.unwrap_or(i64::MAX),
                     f.from_ts.unwrap_or(i64::MIN),
                     f.to_ts.unwrap_or(i64::MAX),
-                    f.limit
+                    f.limit,
+                    f.subagent_run
                 ],
                 event_from_row,
             )?
@@ -481,6 +532,223 @@ impl Store {
              ORDER BY ts DESC, seq DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- monitoring scope ----
+
+    fn load_scope(&self) -> Result<Scope> {
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [SCOPE_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+
+    /// What the user wants monitored.
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// Include or exclude one value and persist the result.
+    pub fn set_scope(&mut self, kind: ScopeKind, value: &str, monitored: bool) -> Result<Scope> {
+        let mut next = self.scope.clone();
+        next.set(kind, value, monitored);
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SCOPE_KEY, serde_json::to_string(&next)?],
+        )?;
+        self.scope = next;
+        Ok(self.scope.clone())
+    }
+
+    /// Drop everything in `batch` that is out of scope. A session's project and model come from
+    /// its stored row overlaid with this batch's patches, so a session is judged on everything
+    /// known about it so far.
+    fn apply_scope(&self, batch: &mut Batch) -> Result<()> {
+        let mut facts: HashMap<String, (String, Option<String>, Option<String>)> = HashMap::new();
+        let ids: BTreeSet<&str> = batch
+            .sessions
+            .iter()
+            .map(|p| p.id.as_str())
+            .chain(batch.events.iter().map(|e| e.session_id.as_str()))
+            .collect();
+        {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT agent, cwd, model FROM sessions WHERE id = ?1")?;
+            for id in ids {
+                if let Some(f) = stmt
+                    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .optional()?
+                {
+                    facts.insert(id.to_owned(), f);
+                }
+            }
+        }
+        for p in &batch.sessions {
+            let f = facts
+                .entry(p.id.clone())
+                .or_insert_with(|| (p.agent.clone(), None, None));
+            if p.cwd.is_some() {
+                f.1.clone_from(&p.cwd);
+            }
+            if p.model.is_some() {
+                f.2.clone_from(&p.model);
+            }
+        }
+        let scope = &self.scope;
+        let on = |id: &str, agent: &str| match facts.get(id) {
+            Some((a, cwd, model)) => scope.session_on(id, a, cwd.as_deref(), model.as_deref()),
+            None => scope.session_on(id, agent, None, None),
+        };
+        batch.sessions.retain(|p| on(&p.id, &p.agent));
+        batch.events.retain(|e| {
+            on(&e.session_id, &e.agent)
+                && e.payload
+                    .get("subagent")
+                    .and_then(Value::as_str)
+                    .is_none_or(|n| scope.subagent_on(&e.agent, n))
+        });
+        Ok(())
+    }
+
+    /// What can be scoped, with counts: subagents, projects and models seen in recorded data.
+    pub fn scope_options(&self) -> Result<ScopeOptions> {
+        let mut out = ScopeOptions::default();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT agent, json_extract(payload, '$.subagent') AS sa, COUNT(*) FROM events
+             WHERE sa IS NOT NULL AND kind != 'usage' GROUP BY agent, sa ORDER BY COUNT(*) DESC",
+        )?;
+        out.subagents = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT cwd, COUNT(*), COALESCE(SUM(event_count), 0), group_concat(DISTINCT agent), MAX(last_event_at)
+             FROM sessions WHERE cwd IS NOT NULL AND cwd != '' GROUP BY cwd ORDER BY MAX(last_event_at) DESC",
+        )?;
+        out.projects = stmt
+            .query_map([], |r| {
+                Ok(ProjectOption {
+                    path: r.get(0)?,
+                    sessions: r.get(1)?,
+                    events: r.get(2)?,
+                    agents: r
+                        .get::<_, Option<String>>(3)?
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::to_owned)
+                        .collect(),
+                    last: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT agent, model, COUNT(*), COALESCE(SUM(event_count), 0) FROM sessions
+             WHERE model IS NOT NULL AND model != '' GROUP BY agent, model ORDER BY COUNT(*) DESC",
+        )?;
+        out.models = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(out)
+    }
+
+    /// Permanently delete what was recorded for one scope entry. Returns (sessions, events) removed.
+    pub fn purge(&mut self, kind: ScopeKind, value: &str) -> Result<(usize, usize)> {
+        match kind {
+            ScopeKind::Subagent => {
+                let (agent, name) = value.split_once('/').unwrap_or(("", value));
+                let tx = self.conn.transaction()?;
+                let filter = "agent = ?1 AND json_extract(payload, '$.subagent') = ?2";
+                tx.execute(
+                    &format!("DELETE FROM events_fts WHERE rowid IN (SELECT seq FROM events WHERE {filter})"),
+                    params![agent, name],
+                )?;
+                tx.execute(
+                    &format!("DELETE FROM attention WHERE event_id IN (SELECT id FROM events WHERE {filter})"),
+                    params![agent, name],
+                )?;
+                let sessions: Vec<String> = {
+                    let mut st = tx.prepare(&format!(
+                        "SELECT DISTINCT session_id FROM events WHERE {filter}"
+                    ))?;
+                    let v = st
+                        .query_map(params![agent, name], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    v
+                };
+                let n = tx.execute(
+                    &format!("DELETE FROM events WHERE {filter}"),
+                    params![agent, name],
+                )?;
+                for sid in &sessions {
+                    tx.execute(
+                        "UPDATE sessions SET event_count =
+                            (SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind != 'usage')
+                         WHERE id = ?1",
+                        [sid],
+                    )?;
+                }
+                tx.commit()?;
+                Ok((0, n))
+            }
+            _ => {
+                let sql = match kind {
+                    ScopeKind::Agent => "SELECT id FROM sessions WHERE agent = ?1",
+                    ScopeKind::Session => "SELECT id FROM sessions WHERE id = ?1",
+                    ScopeKind::Model => "SELECT id FROM sessions WHERE model = ?1",
+                    // The folder itself or anything inside it (no LIKE: paths may contain % or _).
+                    _ => {
+                        "SELECT id FROM sessions WHERE cwd = ?1
+                          OR substr(cwd, 1, length(?1) + 1) IN (?1 || '/', ?1 || '\\')"
+                    }
+                };
+                let value = if kind == ScopeKind::Project {
+                    value.trim_end_matches(['/', '\\'])
+                } else {
+                    value
+                };
+                let ids: Vec<String> = {
+                    let mut st = self.conn.prepare(sql)?;
+                    let v = st
+                        .query_map([value], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    v
+                };
+                self.purge_sessions(&ids)
+            }
+        }
+    }
+
+    /// Delete sessions with their events, search index entries and attention items.
+    fn purge_sessions(&mut self, ids: &[String]) -> Result<(usize, usize)> {
+        let tx = self.conn.transaction()?;
+        let mut events = 0;
+        for id in ids {
+            tx.execute(
+                "DELETE FROM events_fts WHERE rowid IN (SELECT seq FROM events WHERE session_id = ?1)",
+                [id],
+            )?;
+            events += tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
+            tx.execute("DELETE FROM attention WHERE session_id = ?1", [id])?;
+            tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok((ids.len(), events))
+    }
+
+    /// Sessions and events stored per agent (for the settings page).
+    pub fn agent_counts(&self) -> Result<Vec<(String, i64, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT agent, COUNT(*), COALESCE(SUM(event_count), 0) FROM sessions GROUP BY agent",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -697,6 +965,98 @@ mod tests {
 
     fn ev(id: &str, ts: i64, kind: EventKind, summary: &str, payload: Value) -> Event {
         Event::new(id, "s1", "test", ts, kind, summary, payload)
+    }
+
+    #[test]
+    fn scope_filters_ingest_and_purge_removes_data() {
+        let mut st = Store::open_in_memory().unwrap();
+        let mut p1 = SessionPatch::new("s1", "test");
+        p1.cwd = Some("/work/secret/app".into());
+        let mut p2 = SessionPatch::new("s2", "test");
+        p2.cwd = Some("/work/open".into());
+        p2.model = Some("small".into());
+        st.set_scope(ScopeKind::Project, "/work/secret", false)
+            .unwrap();
+        st.set_scope(ScopeKind::Subagent, "test/Explore", false)
+            .unwrap();
+        let b = Batch {
+            sessions: vec![p1, p2],
+            events: vec![
+                ev("a", 1, EventKind::Prompt, "needle in secret", json!({})),
+                Event::new(
+                    "b",
+                    "s2",
+                    "test",
+                    2,
+                    EventKind::Prompt,
+                    "needle open",
+                    json!({}),
+                ),
+                Event::new(
+                    "c",
+                    "s2",
+                    "test",
+                    3,
+                    EventKind::AssistantMessage,
+                    "explored",
+                    json!({"subagent": "Explore"}),
+                ),
+                Event::new(
+                    "d",
+                    "s2",
+                    "test",
+                    4,
+                    EventKind::AssistantMessage,
+                    "planned",
+                    json!({"subagent": "Plan"}),
+                ),
+            ],
+        };
+        let o = st.ingest(b, 0).unwrap();
+        let ids: Vec<_> = o.events.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["b", "d"], "excluded project and subagent dropped");
+        assert!(st.session("s1").unwrap().is_none());
+
+        // Scope persists across reopen of the same connection state.
+        assert!(st.load_scope().unwrap().project_excluded("/work/secret/x"));
+
+        // Muting stops new events for that session only.
+        st.set_scope(ScopeKind::Session, "s2", false).unwrap();
+        let o = st
+            .ingest(
+                Batch {
+                    sessions: vec![],
+                    events: vec![Event::new(
+                        "e",
+                        "s2",
+                        "test",
+                        5,
+                        EventKind::Prompt,
+                        "later",
+                        json!({}),
+                    )],
+                },
+                0,
+            )
+            .unwrap();
+        assert!(o.events.is_empty());
+        st.set_scope(ScopeKind::Session, "s2", true).unwrap();
+
+        // Options and purge
+        let opts = st.scope_options().unwrap();
+        assert_eq!(
+            opts.subagents,
+            vec![("test".to_owned(), "Plan".to_owned(), 1)]
+        );
+        assert_eq!(opts.models[0].1, "small");
+        assert_eq!(st.purge(ScopeKind::Subagent, "test/Plan").unwrap(), (0, 1));
+        assert_eq!(st.session("s2").unwrap().unwrap().event_count, 1);
+        assert_eq!(st.purge(ScopeKind::Project, "/work/open/").unwrap().0, 1);
+        assert!(st.session("s2").unwrap().is_none());
+        assert!(
+            st.search("needle", 10).unwrap().is_empty(),
+            "search index purged too"
+        );
     }
 
     #[test]

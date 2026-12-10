@@ -61,6 +61,32 @@ pub struct Count {
     pub n: u32,
 }
 
+/// One run of a subagent inside a session (e.g. an `Explore` agent launched by the main agent).
+#[derive(Debug, Default, Serialize)]
+pub struct SubagentRun {
+    /// Stable id of the run.
+    pub id: String,
+    /// Its type, e.g. `Explore`.
+    pub name: String,
+    /// What it was asked to do.
+    pub description: Option<String>,
+    /// Event id of the main agent's tool call that launched it.
+    pub launch: Option<String>,
+    pub start: i64,
+    pub end: i64,
+    pub events: u32,
+    pub commands: u32,
+    pub failed: u32,
+    pub edits: u32,
+    pub tools: u32,
+    pub errors: u32,
+    pub flagged: u32,
+    /// Files it edited (unique, capped).
+    pub files: Vec<String>,
+    /// Its last message: usually the report it handed back.
+    pub outcome: Option<EventRef>,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct SessionSummary {
     /// Event counts per kind.
@@ -76,7 +102,10 @@ pub struct SessionSummary {
     pub failed_commands: u32,
     /// Newest first: errors, permission requests, failed commands and flagged actions.
     pub issues: Vec<EventRef>,
+    /// Subagent launches by the main agent.
     pub subagents: Vec<EventRef>,
+    /// Subagent runs with their own activity, in start order.
+    pub subagent_runs: Vec<SubagentRun>,
     pub outcome: Option<EventRef>,
     pub last_prompt: Option<EventRef>,
 }
@@ -90,6 +119,11 @@ struct Row {
     server: Option<String>,
     system: bool,
     edit_payload: Option<String>,
+    /// Set for activity inside a subagent run.
+    run: Option<String>,
+    sub_name: Option<String>,
+    sub_desc: Option<String>,
+    sub_launch: Option<String>,
 }
 
 impl Store {
@@ -99,7 +133,9 @@ impl Store {
                     json_extract(payload, '$.exit_code'), json_extract(payload, '$.is_error'),
                     json_extract(payload, '$.tool'), json_extract(payload, '$.server'),
                     json_extract(payload, '$.system'),
-                    CASE WHEN kind = 'file_edit' THEN payload END
+                    CASE WHEN kind = 'file_edit' THEN payload END,
+                    json_extract(payload, '$.subagent_run'), json_extract(payload, '$.subagent'),
+                    json_extract(payload, '$.subagent_desc'), json_extract(payload, '$.subagent_launch')
              FROM events WHERE session_id = ?1 AND kind != 'usage' ORDER BY ts, seq",
         )?;
         let rows = stmt.query_map(params![session_id], |r| {
@@ -119,6 +155,10 @@ impl Store {
                 server: r.get::<_, Option<String>>(9).unwrap_or(None),
                 system: r.get::<_, Option<i64>>(10).unwrap_or(None).unwrap_or(0) != 0,
                 edit_payload: r.get(11)?,
+                run: r.get::<_, Option<String>>(12).unwrap_or(None),
+                sub_name: r.get::<_, Option<String>>(13).unwrap_or(None),
+                sub_desc: r.get::<_, Option<String>>(14).unwrap_or(None),
+                sub_launch: r.get::<_, Option<String>>(15).unwrap_or(None),
             })
         })?;
         let mut rows_vec = Vec::new();
@@ -139,6 +179,9 @@ fn build(rows: Vec<Row>) -> SessionSummary {
     let mut calls: HashMap<String, (usize, bool, EventRef)> = HashMap::new();
     let mut issues: Vec<EventRef> = Vec::new();
     let mut issue_ids: HashSet<String> = HashSet::new();
+    let mut runs: Vec<SubagentRun> = Vec::new();
+    let mut run_idx: HashMap<String, usize> = HashMap::new();
+    let mut run_files: Vec<HashSet<String>> = Vec::new();
     let mut push_issue = |r: &EventRef, issues: &mut Vec<EventRef>| {
         if issue_ids.insert(r.id.clone()) {
             issues.push(r.clone());
@@ -149,7 +192,59 @@ fn build(rows: Vec<Row>) -> SessionSummary {
         let kind = row.r.kind.as_str();
         *out.counts.entry(kind.to_owned()).or_default() += 1;
 
-        if kind == "prompt" || turns.is_empty() {
+        // Activity inside a subagent run is tallied on the run; its prompt does not open a turn.
+        let ri = row.run.as_ref().map(|id| {
+            *run_idx.entry(id.clone()).or_insert_with(|| {
+                runs.push(SubagentRun {
+                    id: id.clone(),
+                    name: row
+                        .sub_name
+                        .clone()
+                        .unwrap_or_else(|| "subagent".to_owned()),
+                    start: row.r.ts,
+                    ..Default::default()
+                });
+                run_files.push(HashSet::new());
+                runs.len() - 1
+            })
+        });
+        if let Some(ri) = ri {
+            let run = &mut runs[ri];
+            run.end = run.end.max(row.r.ts);
+            if kind != "tool_result" {
+                run.events += 1;
+            }
+            if run.description.is_none() {
+                run.description.clone_from(&row.sub_desc);
+            }
+            if run.launch.is_none() {
+                run.launch.clone_from(&row.sub_launch);
+            }
+            if let Some(n) = row.sub_name.as_deref().filter(|n| *n != "subagent") {
+                n.clone_into(&mut run.name);
+            }
+            if row.r.severity >= Severity::Warn {
+                run.flagged += 1;
+            }
+            match kind {
+                "command_exec" => {
+                    run.commands += 1;
+                    if row.exit_code.is_some_and(|c| c != 0) {
+                        run.failed += 1;
+                    }
+                }
+                "tool_call" | "mcp_call" | "subagent_start" => run.tools += 1,
+                "file_edit" => run.edits += 1,
+                "error" => run.errors += 1,
+                "tool_result" if row.is_error => run.errors += 1,
+                "assistant_message" if !row.system && !row.r.summary.is_empty() => {
+                    run.outcome = Some(row.r.clone());
+                }
+                _ => {}
+            }
+        }
+
+        if (kind == "prompt" && ri.is_none()) || turns.is_empty() {
             turns.push(Turn {
                 start: row.r.ts,
                 ..Default::default()
@@ -166,6 +261,7 @@ fn build(rows: Vec<Row>) -> SessionSummary {
         }
 
         match kind {
+            "prompt" | "assistant_message" if ri.is_some() => {}
             "prompt" => {
                 turn.prompt = Some(row.r.clone());
                 out.last_prompt = Some(row.r);
@@ -218,6 +314,13 @@ fn build(rows: Vec<Row>) -> SessionSummary {
                     .and_then(|p| serde_json::from_str(p).ok())
                     .unwrap_or(Value::Null);
                 for (path, added, removed, created) in edit_stats(&payload, &row.r.summary) {
+                    if let Some(ri) = ri {
+                        if run_files[ri].len() < MAX_FILES_PER_TURN
+                            && run_files[ri].insert(path.clone())
+                        {
+                            runs[ri].files.push(path.clone());
+                        }
+                    }
                     if turn_files[ti].len() < MAX_FILES_PER_TURN
                         && turn_files[ti].insert(path.clone())
                     {
@@ -261,6 +364,24 @@ fn build(rows: Vec<Row>) -> SessionSummary {
             _ => {}
         }
     }
+
+    // Runs without a description borrow it from the launch line ("Explore: find the …").
+    for run in &mut runs {
+        if run.description.is_none() {
+            if let Some(l) = out
+                .subagents
+                .iter()
+                .find(|l| Some(&l.id) == run.launch.as_ref())
+            {
+                let d = l
+                    .summary
+                    .split_once(": ")
+                    .map_or(l.summary.as_str(), |x| x.1);
+                run.description = Some(d.to_owned());
+            }
+        }
+    }
+    out.subagent_runs = runs;
 
     out.turn_count = turns.iter().filter(|t| t.prompt.is_some()).count() as u32;
     let skip = turns.len().saturating_sub(MAX_TURNS);
@@ -426,6 +547,89 @@ mod tests {
         assert!(s.issues[1].summary.contains("Error: boom"));
         assert_eq!(s.outcome.unwrap().summary, "Fixed it.");
         assert_eq!(s.last_prompt.unwrap().summary, "now add tests");
+    }
+
+    #[test]
+    fn subagent_runs_are_tallied_apart_from_turns() {
+        let mut st = Store::open_in_memory().unwrap();
+        let sub = |extra: serde_json::Value| {
+            let mut p =
+                json!({"subagent": "Explore", "subagent_run": "r1", "subagent_launch": "l1"});
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            p
+        };
+        let b = Batch {
+            sessions: vec![SessionPatch::new("s1", "test")],
+            events: vec![
+                ev("p1", 1, EventKind::Prompt, "find the parser", json!({})),
+                ev(
+                    "l1",
+                    2,
+                    EventKind::SubagentStart,
+                    "Explore: Find the parser",
+                    json!({"subagent": "Explore"}),
+                ),
+                ev(
+                    "sp",
+                    3,
+                    EventKind::Prompt,
+                    "Find the parser",
+                    sub(json!({})),
+                ),
+                ev(
+                    "sc",
+                    4,
+                    EventKind::CommandExec,
+                    "rg parser",
+                    sub(json!({"exit_code": 1})),
+                ),
+                ev(
+                    "se",
+                    5,
+                    EventKind::FileEdit,
+                    "notes.md",
+                    sub(json!({"path": "notes.md", "edits": []})),
+                ),
+                ev(
+                    "sm",
+                    6,
+                    EventKind::AssistantMessage,
+                    "It is in src/parse.rs",
+                    sub(json!({})),
+                ),
+                ev("m1", 7, EventKind::AssistantMessage, "Found it.", json!({})),
+            ],
+        };
+        st.ingest(b, 0).unwrap();
+        let s = st.session_summary("s1").unwrap();
+        assert_eq!(s.turn_count, 1, "a subagent's prompt does not open a turn");
+        assert_eq!(s.outcome.unwrap().summary, "Found it.");
+        assert_eq!(s.subagent_runs.len(), 1);
+        let r = &s.subagent_runs[0];
+        assert_eq!(
+            (r.name.as_str(), r.launch.as_deref()),
+            ("Explore", Some("l1"))
+        );
+        assert_eq!(
+            r.description.as_deref(),
+            Some("Find the parser"),
+            "taken from the launch line"
+        );
+        assert_eq!((r.events, r.commands, r.failed, r.edits), (4, 1, 1, 1));
+        assert_eq!(r.files, ["notes.md"]);
+        assert_eq!(r.outcome.as_ref().unwrap().summary, "It is in src/parse.rs");
+        assert_eq!((r.start, r.end), (3, 6));
+        let only = st
+            .events_filtered(&crate::store::EventFilter {
+                session_id: "s1",
+                limit: 10,
+                subagent_run: Some("r1"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(only.len(), 4);
     }
 
     #[test]

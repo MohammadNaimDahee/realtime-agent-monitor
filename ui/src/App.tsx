@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BarChart3, Bell, Keyboard, LayoutDashboard, ListTree, Monitor, Moon, Search as SearchIcon, ShieldCheck, Sun } from "lucide-react";
+import { BarChart3, Bell, Keyboard, LayoutDashboard, ListTree, Monitor, Moon, Search as SearchIcon, Settings as SettingsIcon, ShieldCheck, Sun } from "lucide-react";
 import { api, keys } from "./api";
 import { useLive } from "./live";
 import { useHotkeys, useNow, useRoute, useTheme, type Route } from "./hooks";
@@ -10,6 +10,7 @@ import { Sessions } from "./views/Sessions";
 import { Inbox } from "./views/Inbox";
 import { Search } from "./views/Search";
 import { Usage } from "./views/Usage";
+import { Settings } from "./views/Settings";
 import { CommandPalette, type PaletteActions } from "./components/CommandPalette";
 import { Toaster } from "./components/Toaster";
 import { AgentDot, cx, Kbd } from "./components/ui";
@@ -63,6 +64,7 @@ export function App() {
     "g s": () => go({ view: "sessions", session: null }),
     "g i": () => go({ view: "inbox" }),
     "g u": () => go({ view: "usage" }),
+    "g ,": () => go({ view: "settings" }),
     "?": () => setHelp((h) => !h),
     Escape: () => {
       setPalette(false);
@@ -70,7 +72,7 @@ export function App() {
     },
   });
 
-  const title: Record<Route["view"], string> = { overview: "Overview", sessions: "Sessions", inbox: "Inbox", search: "Search", usage: "Usage" };
+  const title: Record<Route["view"], string> = { overview: "Overview", sessions: "Sessions", inbox: "Inbox", search: "Search", usage: "Usage", settings: "Settings" };
 
   return (
     <div className="flex h-full text-fg">
@@ -114,6 +116,9 @@ export function App() {
           <NavItem href="#/usage" active={route.view === "usage"} icon={<BarChart3 className="size-4" />}>
             Usage
           </NavItem>
+          <NavItem href="#/settings" active={route.view === "settings"} icon={<SettingsIcon className="size-4" />}>
+            Settings
+          </NavItem>
         </div>
 
         <div className="px-4 pb-1.5 pt-6 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Agents</div>
@@ -131,9 +136,9 @@ export function App() {
                 title={on ? "Showing only this agent in Sessions. Click to show all." : "Show only this agent in Sessions"}
                 className={cx("flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors", on ? "bg-raised text-fg ring-1 ring-line" : "text-fg-2 hover:bg-hover hover:text-fg")}
               >
-                <AgentDot agent={id} className={a.detected ? "" : "opacity-30"} />
+                <AgentDot agent={id} className={a.detected && a.enabled ? "" : "opacity-30"} />
                 <span className="flex-1 truncate text-left">{agentInfo(id).name}</span>
-                {!a.detected ? <span className="text-[10px] text-fg-3">not found</span> : n > 0 ? <span className="text-[10px] tabular-nums text-accent-fg">{n}</span> : null}
+                {!a.enabled ? <span className="text-[10px] text-fg-3">off</span> : !a.detected ? <span className="text-[10px] text-fg-3">not found</span> : n > 0 ? <span className="text-[10px] tabular-nums text-accent-fg">{n}</span> : null}
               </button>
             );
           })}
@@ -176,10 +181,11 @@ export function App() {
 
       <main className="flex min-w-0 flex-1 flex-col" aria-label={title[route.view]}>
         {route.view === "overview" && <Overview onOpen={openSession} onInbox={() => go({ view: "inbox" })} onSessions={() => go({ view: "sessions", session: null })} />}
-        {route.view === "sessions" && <Sessions selected={route.session} onSelect={(id, replace) => go({ view: "sessions", session: id }, replace)} agentFilter={agentFilter} />}
+        {route.view === "sessions" && <Sessions selected={route.session} tab={route.tab} onSelect={(id, replace) => go({ view: "sessions", session: id }, replace)} agentFilter={agentFilter} />}
         {route.view === "inbox" && <Inbox onOpen={openSession} />}
         {route.view === "search" && <Search initial={route.q} onQuery={(q) => q !== route.q && go({ view: "search", q }, true)} onOpen={openSession} />}
         {route.view === "usage" && <Usage />}
+        {route.view === "settings" && <Settings />}
       </main>
 
       <CommandPalette open={palette} onClose={() => setPalette(false)} actions={actions} />
@@ -214,6 +220,7 @@ function Shortcuts({ onClose }: { onClose: () => void }) {
     [<><Kbd>g</Kbd> <Kbd>s</Kbd></>, "Sessions"],
     [<><Kbd>g</Kbd> <Kbd>i</Kbd></>, "Inbox"],
     [<><Kbd>g</Kbd> <Kbd>u</Kbd></>, "Usage"],
+    [<><Kbd>g</Kbd> <Kbd>,</Kbd></>, "Settings"],
     [<><Kbd>j</Kbd> <Kbd>k</Kbd></>, "Inbox: move between items"],
     [<><Kbd>r</Kbd> / <Kbd>e</Kbd></>, "Inbox: resolve / dismiss"],
     [<Kbd key="?">?</Kbd>, "This help"],

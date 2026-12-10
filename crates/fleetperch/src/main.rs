@@ -111,8 +111,13 @@ fn open_store(data_dir: Option<&PathBuf>) -> Result<(PathBuf, Store)> {
 
 fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
     let (_, store) = open_store(data_dir.as_ref())?;
+    let disabled = store.scope().agents_off.clone();
     let store = Mutex::new(store);
     for a in fleetperch_adapters::all() {
+        if disabled.contains(a.id()) {
+            println!("{}: off in settings, skipped", a.display_name());
+            continue;
+        }
         let files = tailer::scan(a.as_ref(), Some(Duration::from_secs(days * 86_400)));
         let mut events = 0;
         for f in &files {
@@ -154,11 +159,19 @@ fn status(data_dir: Option<PathBuf>) -> Result<()> {
             brand::BIN
         ),
     }
+    let disabled = Store::open(&dir.join("fleetperch.db"))
+        .map(|s| s.scope().agents_off.clone())
+        .unwrap_or_default();
     for a in fleetperch_adapters::all() {
         println!(
-            "  {} {}",
+            "  {} {}{}",
             if a.detect() { "✓" } else { "·" },
-            a.display_name()
+            a.display_name(),
+            if disabled.contains(a.id()) {
+                " (monitoring off)"
+            } else {
+                ""
+            }
         );
     }
     Ok(())
@@ -189,6 +202,7 @@ async fn start(
         token,
         port,
         notify_enabled,
+        import_days,
     ));
     paths::write_daemon_info(
         &dir,
@@ -270,14 +284,21 @@ async fn watch_logs(state: server::Shared, import_days: u64) {
 
 async fn scan_all(state: &server::Shared, max_age: Option<Duration>) {
     for i in 0..state.adapters.len() {
-        let st = state.clone();
-        let files =
-            tokio::task::spawn_blocking(move || tailer::scan(st.adapters[i].as_ref(), max_age))
-                .await
-                .unwrap_or_default();
-        for f in files {
-            process(state, f).await;
-        }
+        scan_adapter(state, i, max_age).await;
+    }
+}
+
+/// Scan one adapter's log roots and process what changed. Skips agents switched off.
+pub(crate) async fn scan_adapter(state: &server::Shared, i: usize, max_age: Option<Duration>) {
+    if !state.monitored(state.adapters[i].id()) {
+        return;
+    }
+    let st = state.clone();
+    let files = tokio::task::spawn_blocking(move || tailer::scan(st.adapters[i].as_ref(), max_age))
+        .await
+        .unwrap_or_default();
+    for f in files {
+        process(state, f).await;
     }
 }
 
@@ -287,6 +308,9 @@ async fn process(state: &server::Shared, path: PathBuf) {
         let Some(adapter) = tailer::owner(&st.adapters, &path) else {
             return Ok(None);
         };
+        if !st.monitored(adapter.id()) {
+            return Ok(None);
+        }
         tailer::process_file(&st.store, adapter, &path).map(Some)
     })
     .await;

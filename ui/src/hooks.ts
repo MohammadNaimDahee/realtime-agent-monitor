@@ -12,13 +12,14 @@ export function useNow(ms: number): number {
 
 // ---------- routing ----------
 
-export type View = "overview" | "sessions" | "inbox" | "search" | "usage";
+export type View = "overview" | "sessions" | "inbox" | "search" | "usage" | "settings";
 export type Route =
   | { view: "overview" }
-  | { view: "sessions"; session: string | null }
+  | { view: "sessions"; session: string | null; tab?: string }
   | { view: "inbox" }
   | { view: "search"; q: string }
-  | { view: "usage" };
+  | { view: "usage" }
+  | { view: "settings" };
 
 function parse(hash: string): Route {
   const [, view = "", ...rest] = hash.replace(/^#/, "").split("/");
@@ -26,13 +27,16 @@ function parse(hash: string): Route {
   switch (view) {
     case "sessions":
     case "live": // older links
-      return { view: "sessions", session: tail || null };
+      // #/sessions/<id>/<tab> opens a session on a given tab (e.g. subagents).
+      return { view: "sessions", session: rest[0] ? decodeURIComponent(rest[0]) : null, tab: rest[1] || undefined };
     case "inbox":
       return { view: "inbox" };
     case "search":
       return { view: "search", q: tail };
     case "usage":
       return { view: "usage" };
+    case "settings":
+      return { view: "settings" };
     default:
       return { view: "overview" };
   }
@@ -43,7 +47,7 @@ export function href(r: Route): string {
     case "overview":
       return "#/";
     case "sessions":
-      return `#/sessions${r.session ? `/${encodeURIComponent(r.session)}` : ""}`;
+      return `#/sessions${r.session ? `/${encodeURIComponent(r.session)}${r.tab ? `/${r.tab}` : ""}` : ""}`;
     case "search":
       return `#/search${r.q ? `/${encodeURIComponent(r.q)}` : ""}`;
     default:

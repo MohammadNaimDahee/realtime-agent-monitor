@@ -32,6 +32,12 @@ pub trait Adapter: Send + Sync {
         Batch::default()
     }
 
+    /// Subagents the user has defined for this agent (e.g. `~/.claude/agents/*.md`), so they can
+    /// be switched off before they first run. Subagents seen in logs are listed separately.
+    fn known_subagents(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether the agent appears to be installed on this machine.
     fn detect(&self) -> bool {
         self.log_roots()

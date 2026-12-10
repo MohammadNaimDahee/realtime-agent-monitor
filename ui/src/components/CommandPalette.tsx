@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, Bell, CornerDownLeft, LayoutDashboard, ListTree, Moon, Search, Sun } from "lucide-react";
+import { BarChart3, Bell, CornerDownLeft, LayoutDashboard, ListTree, Moon, Search, Settings, Sun } from "lucide-react";
 import { api, keys } from "../api";
 import { basename, displayStatus, relTime, sessionTitle } from "../format";
 import { AgentMark, cx, Kbd, StatusDot } from "./ui";
 
 export interface PaletteActions {
-  go: (view: "overview" | "sessions" | "inbox" | "search" | "usage") => void;
+  go: (view: "overview" | "sessions" | "inbox" | "search" | "usage" | "settings") => void;
   openSession: (id: string) => void;
   search: (q: string) => void;
   toggleTheme: () => void;
@@ -49,6 +49,7 @@ export function CommandPalette({ open, onClose, actions }: { open: boolean; onCl
       { id: "inbox", group: "Go to", label: "Inbox", icon: <Bell className="size-4" />, text: "inbox attention alerts", run: done(() => actions.go("inbox")), hint: <><Kbd>g</Kbd><Kbd>i</Kbd></> },
       { id: "search", group: "Go to", label: "Search", icon: <Search className="size-4" />, text: "search", run: done(() => actions.go("search")), hint: <Kbd>/</Kbd> },
       { id: "usage", group: "Go to", label: "Usage", icon: <BarChart3 className="size-4" />, text: "usage tokens cost", run: done(() => actions.go("usage")), hint: <><Kbd>g</Kbd><Kbd>u</Kbd></> },
+      { id: "settings", group: "Go to", label: "Settings: agents to monitor", icon: <Settings className="size-4" />, text: "settings agents monitor enable disable preferences", run: done(() => actions.go("settings")), hint: <><Kbd>g</Kbd><Kbd>,</Kbd></> },
       { id: "theme", group: "Actions", label: "Toggle light / dark theme", icon: document.documentElement.dataset.theme === "light" ? <Moon className="size-4" /> : <Sun className="size-4" />, text: "theme dark light mode", run: done(actions.toggleTheme) },
     ];
     const sess: Item[] = (sessions.data ?? []).slice(0, 300).map((s) => ({

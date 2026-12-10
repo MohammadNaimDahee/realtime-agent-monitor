@@ -103,6 +103,58 @@ export interface AgentInfo {
   id: string;
   name: string;
   detected: boolean;
+  enabled: boolean;
+}
+
+export interface SubagentOption {
+  name: string;
+  /** Events recorded for it. */
+  events: number;
+  /** Defined by the user (e.g. ~/.claude/agents/<name>.md). */
+  defined: boolean;
+  monitored: boolean;
+}
+
+export interface AgentSettings extends AgentInfo {
+  /** Where its logs are read from (home shown as ~). */
+  log_roots: string[];
+  sessions: number;
+  events: number;
+  subagents: SubagentOption[];
+}
+
+export interface ProjectOption {
+  path: string;
+  display: string;
+  sessions: number;
+  events: number;
+  agents: string[];
+  last: number;
+  monitored: boolean;
+  /** Excluded by its own entry (not by a parent folder). */
+  excluded_by_rule: boolean;
+}
+
+export interface ModelOption {
+  agent: string;
+  model: string;
+  sessions: number;
+  events: number;
+  monitored: boolean;
+}
+
+export type ScopeKind = "agent" | "subagent" | "project" | "model" | "session";
+
+export interface Settings {
+  agents: AgentSettings[];
+  projects: ProjectOption[];
+  models: ModelOption[];
+  muted_sessions: Session[];
+  muted_ids: string[];
+  version: string;
+  port: number;
+  notify: boolean;
+  import_days: number;
 }
 
 export interface EventRef {
@@ -147,6 +199,7 @@ export interface SessionSummary {
   failed_commands: number;
   issues: EventRef[];
   subagents: EventRef[];
+  subagent_runs: SubagentRun[];
   outcome: EventRef | null;
   last_prompt: EventRef | null;
 }
@@ -156,3 +209,26 @@ export type LiveMessage =
   | { type: "session"; data: Session }
   | { type: "attention"; data: Attention }
   | { type: "resync" };
+
+/** One run of a subagent inside a session (e.g. an Explore agent launched by the main agent). */
+export interface SubagentRun {
+  id: string;
+  name: string;
+  description: string | null;
+  /** Event id of the main agent's launch call. */
+  launch: string | null;
+  start: number;
+  end: number;
+  events: number;
+  commands: number;
+  failed: number;
+  edits: number;
+  tools: number;
+  errors: number;
+  flagged: number;
+  files: string[];
+  outcome: EventRef | null;
+}
+
+/** Subagent launches per session id. */
+export type SubagentCounts = Record<string, { n: number; last: number }>;

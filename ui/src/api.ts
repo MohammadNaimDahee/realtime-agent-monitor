@@ -8,6 +8,9 @@ import type {
   Session,
   SessionSummary,
   UsageRow,
+  Settings,
+  ScopeKind,
+  SubagentCounts,
 } from "./types";
 
 /** Per-install token, injected by the daemon into the served page. Needed for POSTs. */
@@ -22,8 +25,10 @@ async function get<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function post<T>(path: string): Promise<T> {
-  const res = await fetch(path, { method: "POST", headers: { "x-fleetperch-token": token() } });
+async function post<T>(path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { "x-fleetperch-token": token() };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(path, { method: "POST", headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return (await res.json()) as T;
 }
@@ -34,12 +39,14 @@ export const api = {
   sessions: () => get<Session[]>("/api/sessions?limit=500"),
   summary: (id: string) => get<SessionSummary>(`/api/sessions/${enc(id)}/summary`),
   /** Summaries and small flags only. Full content comes from `event()` on demand. */
-  events: (id: string, opts: { from?: number; to?: number; limit?: number } = {}) => {
+  events: (id: string, opts: { from?: number; to?: number; limit?: number; subagent?: string } = {}) => {
     const q = new URLSearchParams({ light: "1", limit: String(opts.limit ?? 1000) });
+    if (opts.subagent) q.set("subagent", opts.subagent);
     if (opts.from != null) q.set("from", String(opts.from));
     if (opts.to != null) q.set("to", String(opts.to));
     return get<AgentEvent[]>(`/api/sessions/${enc(id)}/events?${q}`);
   },
+  subagentCounts: () => get<SubagentCounts>("/api/subagents/counts"),
   event: (id: string) => get<EventDetail>(`/api/events/${enc(id)}`),
   recent: () => get<AgentEvent[]>("/api/events/recent?limit=150"),
   activity: (hours: number, bucketMin: number) => get<ActivityRow[]>(`/api/activity?hours=${hours}&bucket=${bucketMin}`),
@@ -49,6 +56,11 @@ export const api = {
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}&limit=200`),
   usage: (days: number) => get<UsageRow[]>(`/api/usage?days=${days}`),
   agents: () => get<AgentInfo[]>("/api/agents"),
+  settings: () => get<Settings>("/api/settings"),
+  /** Monitor (`true`) or stop monitoring an agent, subagent (`agent/name`), project folder, model or session. */
+  setScope: (kind: ScopeKind, value: string, monitored: boolean) => post<unknown>("/api/scope", { kind, value, monitored }),
+  /** Permanently delete what was recorded for one scope entry. */
+  purge: (kind: ScopeKind, value: string) => post<{ sessions_removed: number; events_removed: number }>("/api/scope/purge", { kind, value }),
 };
 
 /** Query keys shared by views and the live socket. */
