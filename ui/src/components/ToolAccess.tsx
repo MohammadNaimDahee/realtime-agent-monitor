@@ -31,13 +31,31 @@ function splitTools(tools: string[]) {
  * What an agent could use (from its logs), with the tools it actually used highlighted.
  * Built-in tools are listed; MCP tools are grouped per server and expand to their tool names.
  */
-export function AvailableTools({ tools, used, className }: { tools: string[] | null | undefined; used: ToolCount[]; className?: string }) {
+export function AvailableTools({ tools, used, className, filter = "" }: { tools: string[] | null | undefined; used: ToolCount[]; className?: string; filter?: string }) {
   const [openServer, setOpenServer] = useState<string | null>(null);
   const [allServers, setAllServers] = useState(false);
   if (tools === undefined) return null;
   if (tools === null || tools.length === 0)
     return <p className={cx("text-[11px] text-fg-3", className)}>Which tools it could use isn't recorded in this agent's logs.</p>;
   const usedBy = new Map(used.map((u) => [u.name, u.n]));
+  const needle = filter.trim().toLowerCase();
+  if (needle) {
+    // Searching: one flat list of matches, MCP tools shown as "server · tool".
+    const hits = tools.filter((t) => t.toLowerCase().includes(needle)).sort();
+    return (
+      <div className={className}>
+        {hits.length === 0 ? (
+          <p className="text-[11px] text-fg-3">No tool matches “{filter}”.</p>
+        ) : (
+          <div className="flex flex-wrap gap-1">
+            {hits.map((t) => (
+              <ToolChip key={t} name={usageName(t)} n={usedBy.get(usageName(t))} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
   const { builtIn, servers } = splitTools(tools);
   const usedCount = tools.filter((t) => usedBy.has(usageName(t))).length;
   // Servers it used come first; unused ones fold away after a few.

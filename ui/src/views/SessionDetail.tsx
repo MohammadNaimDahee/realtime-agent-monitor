@@ -33,9 +33,9 @@ import { EventDetail, EventRow } from "../components/EventView";
 import { AlertExpand, ExpandChevron, useExpanded } from "../components/AlertItem";
 import { AvailableTools } from "../components/ToolAccess";
 
-type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "activity";
+type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "tools" | "activity";
 
-const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "activity"];
+const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "tools", "activity"];
 
 export function SessionDetail({ session: s, now, initialTab, focusEvent }: { session: Session; now: number; initialTab?: string; focusEvent?: string }) {
   const valid = (t?: string): t is Tab => (TABS as string[]).includes(t ?? "");
@@ -60,6 +60,7 @@ export function SessionDetail({ session: s, now, initialTab, focusEvent }: { ses
         {(sm?.subagent_runs.length ?? 0) > 0 && <TabBtn id="subagents" tab={tab} setTab={setTab} label="Subagents" count={sm?.subagent_runs.length} />}
         <TabBtn id="files" tab={tab} setTab={setTab} label="Files" count={sm?.files.length} />
         <TabBtn id="commands" tab={tab} setTab={setTab} label="Commands" count={sm?.commands} />
+        <TabBtn id="tools" tab={tab} setTab={setTab} label="Tools" count={sm?.tools.length} />
         <TabBtn id="activity" tab={tab} setTab={setTab} label="Full activity" />
       </div>
       <div className="min-h-0 flex-1">
@@ -73,11 +74,12 @@ export function SessionDetail({ session: s, now, initialTab, focusEvent }: { ses
           <Empty title="Couldn't load this session's summary" />
         ) : (
           <>
-            {tab === "summary" && sm && <SummaryTab s={s} sm={sm} now={now} goTurns={() => setTab("turns")} goFiles={() => setTab("files")} goSubagents={() => setTab("subagents")} />}
+            {tab === "summary" && sm && <SummaryTab s={s} sm={sm} now={now} goTurns={() => setTab("turns")} goFiles={() => setTab("files")} goSubagents={() => setTab("subagents")} goTools={() => setTab("tools")} />}
             {tab === "subagents" && sm && <SubagentsTab s={s} sm={sm} now={now} />}
             {tab === "turns" && sm && <TurnsTab s={s} sm={sm} now={now} />}
             {tab === "files" && sm && <FilesTab s={s} files={sm.files} now={now} />}
             {tab === "commands" && sm && <CommandsTab s={s} sm={sm} />}
+            {tab === "tools" && sm && <ToolsTab s={s} sm={sm} />}
             {tab === "activity" && <ActivityTab s={s} focus={focusEvent} />}
           </>
         )}
@@ -242,8 +244,7 @@ function Metric({ label, value, sub, tone }: { label: string; value: React.React
 
 // ---------- summary ----------
 
-function SummaryTab({ s, sm, now, goTurns, goFiles, goSubagents }: { s: Session; sm: SessionSummary; now: number; goTurns: () => void; goFiles: () => void; goSubagents: () => void }) {
-  const avail = useQuery({ queryKey: ["tools", s.id], queryFn: () => api.sessionTools(s.id), staleTime: 60_000 });
+function SummaryTab({ s, sm, now, goTurns, goFiles, goSubagents, goTools }: { s: Session; sm: SessionSummary; now: number; goTurns: () => void; goFiles: () => void; goSubagents: () => void; goTools: () => void }) {
   const offset = turnOffset(sm);
   const recentTurns = sm.turns
     .map((t, i) => ({ t, n: t.prompt ? offset + sm.turns.slice(0, i + 1).filter((x) => x.prompt).length : 0 }))
@@ -351,18 +352,25 @@ function SummaryTab({ s, sm, now, goTurns, goFiles, goSubagents }: { s: Session;
           </Card>
 
           <Card>
-            <CardHeader icon={<Wrench className="size-4" />} title="Tools" subtitle="What the main agent and each subagent could use, and what they used (highlighted)" />
+            <CardHeader
+              icon={<Wrench className="size-4" />}
+              title="Tools used"
+              subtitle="By the main agent and by each subagent"
+              actions={
+                <Button size="xs" onClick={goTools}>
+                  All tools <ChevronRight className="size-3" />
+                </Button>
+              }
+            />
             <div className="px-4 pb-4">
               <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Main agent</p>
               {sm.tools.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <BarList rows={sm.tools.slice(0, 8).map((t) => ({ key: t.name, label: t.name, value: t.n }))} />}
-              <AvailableTools tools={avail.isLoading ? undefined : (avail.data?.main ?? null)} used={sm.tools} className="mt-2.5" />
               {subagentTools(sm).map(([name, tools]) => (
                 <div key={name} className="mt-3 border-t border-line pt-3">
                   <p className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-3">
                     <Network className="size-3" /> {name}
                   </p>
                   {tools.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <ToolList tools={tools} />}
-                  <AvailableTools tools={avail.isLoading ? undefined : typeTools(sm, avail.data, name)} used={tools} className="mt-2" />
                 </div>
               ))}
             </div>
@@ -719,7 +727,7 @@ function RunCard({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
   );
 }
 
-type RunTab = "summary" | "files" | "commands" | "activity";
+type RunTab = "summary" | "files" | "commands" | "tools" | "activity";
 
 /** One subagent run, with the same views as a session: summary, files, commands, full activity. */
 function RunDetail({ s, r }: { s: Session; r: SubagentRun }) {
@@ -734,6 +742,7 @@ function RunDetail({ s, r }: { s: Session; r: SubagentRun }) {
     ["summary", "Summary", undefined],
     ["files", "Files", r.files.length],
     ["commands", "Commands", r.commands],
+    ["tools", "Tools", r.tool_usage.length],
     ["activity", "Full activity", r.events],
   ];
   return (
@@ -773,9 +782,8 @@ function RunDetail({ s, r }: { s: Session; r: SubagentRun }) {
                 {r.outcome ? <EventDetail id={r.outcome.id} className="px-0 pb-0" /> : <p className="text-xs text-fg-3">No report yet.</p>}
               </div>
               <div>
-                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Tools</p>
+                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Tools used</p>
                 {r.tool_usage.length > 0 ? <ToolList tools={r.tool_usage} /> : <p className="text-xs text-fg-3">No tool calls.</p>}
-                <AvailableTools tools={avail.isLoading ? undefined : (avail.data?.runs[r.id] ?? null)} used={r.tool_usage} className="mt-2" />
               </div>
             </div>
           )}
@@ -804,6 +812,11 @@ function RunDetail({ s, r }: { s: Session; r: SubagentRun }) {
                 );
               })
             ))}
+          {tab === "tools" && (
+            <div className="px-2 py-1">
+              <ToolsPanel used={r.tool_usage} tools={avail.isLoading ? undefined : (avail.data?.runs[r.id] ?? null)} />
+            </div>
+          )}
           {tab === "commands" && (cmds.length === 0 ? <p className="px-2 py-2 text-xs text-fg-3">No commands run by this run.</p> : cmds.map((e) => <EventRow key={e.id} ev={e} result={results.get(e.id)} compact />))}
           {tab === "activity" && (
             <>
@@ -815,6 +828,64 @@ function RunDetail({ s, r }: { s: Session; r: SubagentRun }) {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------- tools ----------
+
+/** Every tool the main agent and each subagent type could use, with what each used. */
+function ToolsTab({ s, sm }: { s: Session; sm: SessionSummary }) {
+  const avail = useQuery({ queryKey: ["tools", s.id], queryFn: () => api.sessionTools(s.id), staleTime: 60_000 });
+  const tools = (x: string[] | null) => (avail.isLoading ? undefined : x);
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-5xl space-y-4 p-6">
+        <p className="text-xs text-fg-3">The tools each agent had available in this session, from its own logs. Highlighted ones were used, with how often. MCP tools are grouped per server: click a server to list its tools.</p>
+        <Card>
+          <CardHeader icon={<Bot className="size-4" />} title="Main agent" />
+          <div className="px-4 pb-4">
+            <ToolsPanel used={sm.tools} tools={tools(avail.data?.main ?? null)} />
+          </div>
+        </Card>
+        {subagentTools(sm).map(([name, used]) => (
+          <Card key={name}>
+            <CardHeader icon={<Network className="size-4" />} title={name} subtitle={`Subagent · ${sm.subagent_runs.filter((r) => r.name === name).length} run(s), tools of all its runs together`} />
+            <div className="px-4 pb-4">
+              <ToolsPanel used={used} tools={tools(typeTools(sm, avail.data, name))} />
+            </div>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Used tools as bars, then everything it could use (searchable). */
+function ToolsPanel({ used, tools }: { used: ToolCount[]; tools: string[] | null | undefined }) {
+  const [q, setQ] = useState("");
+  return (
+    <div className="space-y-3">
+      <div>
+        <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Used</p>
+        {used.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <BarList rows={used.slice(0, 12).map((t) => ({ key: t.name, label: t.name, value: t.n }))} />}
+        {used.length > 12 && <ToolList tools={used.slice(12)} className="mt-2" />}
+      </div>
+      <div>
+        <div className="mb-1.5 flex items-center gap-2">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-fg-3">Could use</p>
+          {tools && tools.length > 12 && (
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Find a tool…"
+              aria-label="Find a tool"
+              className="ml-auto h-6 w-44 rounded-md border border-line bg-sunken px-2 text-[11px] text-fg placeholder:text-fg-3 focus:border-accent/60 focus:outline-none"
+            />
+          )}
+        </div>
+        <AvailableTools tools={tools} used={used} filter={q} />
+      </div>
     </div>
   );
 }
