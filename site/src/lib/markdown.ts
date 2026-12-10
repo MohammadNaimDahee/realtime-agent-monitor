@@ -1,3 +1,4 @@
+import { absUrl } from './url';
 /**
  * Small, dependency-free helpers that turn the docs' Markdown into the plain text used by
  * JSON-LD (FAQPage, HowTo), llms.txt and llms-full.txt. The docs stay the single source.
@@ -81,7 +82,7 @@ export function markdownForLlms(md: string, site: URL): string {
     )
     .replace(/^:::\s*$/gm, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, alt: string) => (alt ? `(Screenshot: ${alt})` : ''))
-    .replace(/\]\((\/[^)\s]*)\)/g, (_, path: string) => `](${new URL(path, site).href})`)
+    .replace(/\]\((\/[^)\s]*)\)/g, (_, path: string) => `](${absUrl(path, site)})`)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

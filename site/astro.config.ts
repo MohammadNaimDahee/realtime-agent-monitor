@@ -2,11 +2,28 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { NAME, REPO_URL, TAGLINE } from './src/consts';
 
+const SITE = 'https://mohammadnaimdahee.github.io';
+const BASE = '/realtime-agent-monitor';
+
+/** Docs are written with site-relative links (`/docs/faq/`); prefix them with BASE. */
+function prefixBase() {
+  const visit = (node: { type?: string; tagName?: string; properties?: Record<string, unknown>; children?: unknown[] }) => {
+    const href = node.type === 'element' && node.tagName === 'a' ? node.properties?.href : undefined;
+    if (typeof href === 'string' && href.startsWith('/') && !href.startsWith('//') && !href.startsWith(`${BASE}/`)) {
+      node.properties!.href = BASE + href;
+    }
+    node.children?.forEach((c) => visit(c as typeof node));
+  };
+  return visit;
+}
+
 export default defineConfig({
-  // PLACEHOLDER: no domain is registered yet. Change this ONE line once the real domain
-  // (fleetperch.com / .dev / .app) is registered. Canonical URLs, the sitemap, robots.txt,
-  // llms.txt, llms-full.txt, Open Graph tags and JSON-LD all derive from it.
-  site: 'https://fleetperch.dev',
+  // Served by GitHub Pages under /<repo>/ until a domain is registered. With a domain: set
+  // SITE to it, BASE to '/', and add public/CNAME. Canonical URLs, the sitemap, robots.txt,
+  // llms.txt, llms-full.txt, Open Graph tags and JSON-LD all derive from these two values.
+  site: SITE,
+  base: BASE,
+  markdown: { rehypePlugins: [prefixBase] },
   trailingSlash: 'ignore',
   integrations: [
     starlight({

@@ -1,4 +1,5 @@
 import type { APIRoute } from 'astro';
+import { absUrl } from '../lib/url';
 import { CANONICAL_DESCRIPTION, NAME, REPO_URL } from '../consts';
 import { SECTION_ORDER, docMarkdownPath, docPath, sortedDocs } from '../lib/docs';
 
@@ -6,7 +7,7 @@ import { SECTION_ORDER, docMarkdownPath, docPath, sortedDocs } from '../lib/docs
 export const GET: APIRoute = async ({ site }) => {
   if (!site) throw new Error('`site` must be set in astro.config.ts');
   const docs = await sortedDocs();
-  const abs = (p: string) => new URL(p, site).href;
+  const abs = (p: string) => absUrl(p, site);
 
   const lines = [
     `# ${NAME}`,

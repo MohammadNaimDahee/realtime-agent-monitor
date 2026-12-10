@@ -1,4 +1,5 @@
 import type { APIRoute, GetStaticPaths } from 'astro';
+import { absUrl } from '../lib/url';
 import { markdownForLlms } from '../lib/markdown';
 import { docPath, sortedDocs, type DocEntry } from '../lib/docs';
 
@@ -15,7 +16,7 @@ export const GET: APIRoute<{ entry: DocEntry }> = ({ props, site }) => {
     `# ${entry.data.title}`,
     '',
     ...(entry.data.description ? [`> ${entry.data.description}`, ''] : []),
-    `Canonical: ${new URL(docPath(entry), site).href}`,
+    `Canonical: ${absUrl(docPath(entry), site)}`,
     '',
     markdownForLlms(entry.body ?? '', site),
     '',

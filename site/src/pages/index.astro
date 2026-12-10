@@ -1,6 +1,7 @@
 ---
 import { Image, getImage } from 'astro:assets';
 import Base from '../layouts/Base.astro';
+import { absUrl, withBase } from '../lib/url';
 import { BIN, CANONICAL_DESCRIPTION, DEFAULT_PORT, HOME_DESCRIPTION, LICENSE, NAME, REPO_URL } from '../consts';
 
 import overview from '../assets/screenshots/overview.png';
@@ -11,7 +12,7 @@ import usage from '../assets/screenshots/usage.png';
 import settings from '../assets/screenshots/settings.png';
 
 const site = Astro.site!;
-const abs = (p: string) => new URL(p, site).href;
+const abs = (p: string) => absUrl(p, site);
 const title = `${NAME}: Real-Time Monitor for AI Coding Agents`;
 
 const features = [
@@ -50,10 +51,10 @@ const features = [
 ];
 
 const agents = [
-  { name: 'Claude Code', color: 'var(--claude)', how: 'Session transcripts + hooks', status: 'Working', state: 'ok', href: '/docs/agents/claude-code/' },
-  { name: 'Codex CLI', color: 'var(--codex)', how: 'Session rollout files', status: 'Working', state: 'ok', href: '/docs/agents/codex-cli/' },
-  { name: 'OpenCode', color: 'var(--opencode)', how: 'Plugin / event stream', status: 'Planned (v1)', state: 'v1', href: '/docs/agents/opencode/' },
-  { name: 'GitHub Copilot CLI', color: 'var(--copilot)', how: 'Hooks + session state', status: 'Planned (v1)', state: 'v1', href: '/docs/agents/github-copilot-cli/' },
+  { name: 'Claude Code', color: 'var(--claude)', how: 'Session transcripts + hooks', status: 'Working', state: 'ok', href: withBase('/docs/agents/claude-code/') },
+  { name: 'Codex CLI', color: 'var(--codex)', how: 'Session rollout files', status: 'Working', state: 'ok', href: withBase('/docs/agents/codex-cli/') },
+  { name: 'OpenCode', color: 'var(--opencode)', how: 'Plugin / event stream', status: 'Planned (v1)', state: 'v1', href: withBase('/docs/agents/opencode/') },
+  { name: 'GitHub Copilot CLI', color: 'var(--copilot)', how: 'Hooks + session state', status: 'Planned (v1)', state: 'v1', href: withBase('/docs/agents/github-copilot-cli/') },
   { name: 'Gemini CLI, Cursor, Aider, any OpenTelemetry agent', color: 'var(--muted)', how: 'Hooks / logs / OTLP', status: 'Planned', state: 'later' },
 ];
 
@@ -146,14 +147,14 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
     <nav class="wrap nav" aria-label="Main">
-      <a class="logo" href="/" aria-label={`${NAME} home`}>
+      <a class="logo" href={withBase('/')} aria-label={`${NAME} home`}>
         <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0f1828" /><path d="M6 23 16 8l10 15" fill="none" stroke="#338ced" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" /><circle cx="16" cy="20" r="2.6" fill="#e76624" /></svg>
         <span>{NAME}</span>
       </a>
       <ul>
         <li><a href="#features">Features</a></li>
         <li><a href="#agents">Agents</a></li>
-        <li><a href="/docs/">Docs</a></li>
+        <li><a href={withBase('/docs/')}>Docs</a></li>
         <li><a href="#faq">FAQ</a></li>
         <li><a class="gh" href={REPO_URL}>GitHub</a></li>
       </ul>
@@ -169,7 +170,7 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
         And above all, <strong>what needs you right now</strong>.
       </p>
       <div class="cta">
-        <a class="btn primary" href="/docs/getting-started/">Get started</a>
+        <a class="btn primary" href={withBase('/docs/getting-started/')}>Get started</a>
         <a class="btn" href={REPO_URL}>View on GitHub</a>
       </div>
       <figure class="hero-shot">
@@ -262,7 +263,7 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
       <h3>Try it with demo data</h3>
       <p>No sessions of your own yet? Generate fictional demo logs:</p>
       <div class="code"><pre><code>{demo}</code></pre><button type="button" class="copy" data-copy={demo} hidden>Copy</button></div>
-      <p>Other commands: <code>fleetperch status</code>, <code>fleetperch import --days 30</code> (backfill history), <code>fleetperch uninstall</code> (removes the hooks). See <a href="/docs/getting-started/">Getting started</a>.</p>
+      <p>Other commands: <code>fleetperch status</code>, <code>fleetperch import --days 30</code> (backfill history), <code>fleetperch uninstall</code> (removes the hooks). See <a href={withBase('/docs/getting-started/')}>Getting started</a>.</p>
     </section>
 
     <section id="faq" class="wrap section" aria-labelledby="faq-title">
@@ -275,7 +276,7 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
           </details>
         ))}
       </div>
-      <p><a href="/docs/faq/">More questions and answers in the full FAQ</a></p>
+      <p><a href={withBase('/docs/faq/')}>More questions and answers in the full FAQ</a></p>
     </section>
   </main>
 
@@ -283,12 +284,12 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
     <div class="wrap">
       <p class="canon">{CANONICAL_DESCRIPTION}</p>
       <ul class="links">
-        <li><a href="/docs/">Docs</a></li>
-        <li><a href="/docs/agents/claude-code/">Monitor Claude Code</a></li>
-        <li><a href="/docs/agents/codex-cli/">Monitor Codex CLI</a></li>
-        <li><a href="/docs/privacy-security/">Privacy</a></li>
+        <li><a href={withBase('/docs/')}>Docs</a></li>
+        <li><a href={withBase('/docs/agents/claude-code/')}>Monitor Claude Code</a></li>
+        <li><a href={withBase('/docs/agents/codex-cli/')}>Monitor Codex CLI</a></li>
+        <li><a href={withBase('/docs/privacy-security/')}>Privacy</a></li>
         <li><a href={REPO_URL}>GitHub</a></li>
-        <li><a href="/llms.txt">llms.txt</a></li>
+        <li><a href={withBase('/llms.txt')}>llms.txt</a></li>
       </ul>
       <p class="small">{LICENSE} license. This site uses no analytics, cookies or trackers.</p>
     </div>

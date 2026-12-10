@@ -1,4 +1,5 @@
 import type { APIRoute } from 'astro';
+import { absUrl } from '../lib/url';
 
 /**
  * robots.txt, generated so the sitemap URL follows `site` in astro.config.ts (the one place the
@@ -26,7 +27,7 @@ export const GET: APIRoute = ({ site }) => {
     'Allow: /',
     '',
     ...AI_CRAWLERS.flatMap((bot) => [`User-agent: ${bot}`, 'Allow: /', '']),
-    `Sitemap: ${new URL('/sitemap-index.xml', site).href}`,
+    `Sitemap: ${absUrl('/sitemap-index.xml', site)}`,
     '',
   ].join('\n');
   return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

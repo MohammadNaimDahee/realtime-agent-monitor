@@ -1,5 +1,6 @@
 ---
 import { NAME, OG_IMAGE, OG_IMAGE_ALT } from '../consts';
+import { absUrl, withBase } from '../lib/url';
 
 interface Props {
   title: string;
@@ -11,7 +12,7 @@ interface Props {
 const { title, description, jsonLd = [] } = Astro.props;
 if (!Astro.site) throw new Error('`site` must be set in astro.config.ts');
 const canonical = new URL(Astro.url.pathname, Astro.site).href;
-const ogImage = new URL(OG_IMAGE, Astro.site).href;
+const ogImage = absUrl(OG_IMAGE, Astro.site);
 const ld = (data: unknown) => JSON.stringify(data).replace(/</g, '\\u003c');
 ---
 
@@ -23,9 +24,9 @@ const ld = (data: unknown) => JSON.stringify(data).replace(/</g, '\\u003c');
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="sitemap" href="/sitemap-index.xml" />
-    <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
+    <link rel="icon" href={withBase('/favicon.svg')} type="image/svg+xml" />
+    <link rel="sitemap" href={withBase('/sitemap-index.xml')} />
+    <link rel="alternate" type="text/plain" href={withBase('/llms.txt')} title="llms.txt" />
     <meta name="theme-color" content="#0a0f19" />
     <meta name="color-scheme" content="dark" />
 

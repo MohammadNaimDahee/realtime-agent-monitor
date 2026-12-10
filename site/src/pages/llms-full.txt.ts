@@ -1,4 +1,5 @@
 import type { APIRoute } from 'astro';
+import { absUrl } from '../lib/url';
 import { CANONICAL_DESCRIPTION, NAME } from '../consts';
 import { markdownForLlms } from '../lib/markdown';
 import { docPath, sortedDocs } from '../lib/docs';
@@ -14,7 +15,7 @@ export const GET: APIRoute = async ({ site }) => {
       '',
       `# ${d.data.title}`,
       '',
-      `URL: ${new URL(docPath(d), site).href}`,
+      `URL: ${absUrl(docPath(d), site)}`,
       ...(d.data.description ? [`Summary: ${d.data.description}`] : []),
       '',
       markdownForLlms(d.body ?? '', site),

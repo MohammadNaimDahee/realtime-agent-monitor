@@ -1,6 +1,7 @@
 import { defineRouteMiddleware } from '@astrojs/starlight/route-data';
 import { NAME, OG_IMAGE, OG_IMAGE_ALT, REPO_URL } from '../consts';
 import { parseFaq, parseHowToSteps } from './markdown';
+import { absUrl, withBase } from './url';
 
 /** JSON for a `<script type="application/ld+json">`, safe against `</script>` in content. */
 const ld = (data: unknown) => ({
@@ -15,7 +16,7 @@ export const onRequest = defineRouteMiddleware((context) => {
   if (!site) return;
   const { entry, head } = route;
   const pageUrl = new URL(context.url.pathname, site).href;
-  const ogImage = new URL(OG_IMAGE, site).href;
+  const ogImage = absUrl(OG_IMAGE, site);
 
   head.push(
     { tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
@@ -31,18 +32,18 @@ export const onRequest = defineRouteMiddleware((context) => {
   }
 
   // Markdown version of this page for LLM crawlers (served by src/pages/[...slug].md.ts).
-  if (entry.filePath?.endsWith('.md')) {
+  if (entry.filePath?.endsWith('.md') && entry.id !== '404') {
     const mdPath = '/' + (entry.id.replace(/\/index$/, '') || 'index') + '.md';
     head.push({
       tag: 'link',
-      attrs: { rel: 'alternate', type: 'text/markdown', href: mdPath, title: 'Markdown' },
+      attrs: { rel: 'alternate', type: 'text/markdown', href: withBase(mdPath), title: 'Markdown' },
     });
   }
 
   // BreadcrumbList: Home > Docs > Page.
   const crumbs = [
-    { name: NAME, url: new URL('/', site).href },
-    { name: 'Docs', url: new URL('/docs/', site).href },
+    { name: NAME, url: absUrl('/', site) },
+    { name: 'Docs', url: absUrl('/docs/', site) },
   ];
   if (entry.id !== 'docs') crumbs.push({ name: entry.data.title, url: pageUrl });
   head.push(
