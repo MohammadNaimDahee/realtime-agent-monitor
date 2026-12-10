@@ -6,6 +6,7 @@ pub mod redact;
 pub mod rules;
 pub mod schema;
 pub mod store;
+pub mod summary;
 
 pub use schema::*;
 

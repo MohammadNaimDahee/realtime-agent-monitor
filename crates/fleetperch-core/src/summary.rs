@@ -1,0 +1,458 @@
+//! Aggregated view of one session: what was asked, what the agent did, and what came of it.
+//!
+//! Built from the one-line event summaries plus a few payload fields (exit codes, error flags,
+//! tool names, file paths, diff line counts). Full prompts, output and diffs are never part of
+//! the summary; the dashboard loads a single event in full only when the user asks for it.
+
+use crate::schema::Severity;
+use crate::store::Store;
+use anyhow::Result;
+use rusqlite::params;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const MAX_TURNS: usize = 200;
+const MAX_ISSUES: usize = 50;
+const MAX_FILES_PER_TURN: usize = 12;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EventRef {
+    pub id: String,
+    pub ts: i64,
+    pub kind: String,
+    pub summary: String,
+    pub severity: Severity,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Turn {
+    /// The prompt that opened the turn; `None` for activity before the first prompt.
+    pub prompt: Option<EventRef>,
+    pub start: i64,
+    pub end: i64,
+    pub commands: u32,
+    pub failed: u32,
+    pub edits: u32,
+    pub tools: u32,
+    pub errors: u32,
+    pub flagged: u32,
+    /// Files edited in this turn (unique, capped).
+    pub files: Vec<String>,
+    /// The agent's last message in the turn: usually its answer or report.
+    pub outcome: Option<EventRef>,
+    /// The agent signalled it was done (an idle event closed the turn).
+    pub finished: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileStat {
+    pub path: String,
+    pub edits: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub created: bool,
+    pub last_ts: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Count {
+    pub name: String,
+    pub n: u32,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SessionSummary {
+    /// Event counts per kind.
+    pub counts: BTreeMap<String, u32>,
+    /// Oldest first; only the latest `MAX_TURNS` are kept (`turn_count` has the total).
+    pub turns: Vec<Turn>,
+    pub turn_count: u32,
+    /// Most edited first.
+    pub files: Vec<FileStat>,
+    /// Tool usage, most used first (shell commands are counted separately).
+    pub tools: Vec<Count>,
+    pub commands: u32,
+    pub failed_commands: u32,
+    /// Newest first: errors, permission requests, failed commands and flagged actions.
+    pub issues: Vec<EventRef>,
+    pub subagents: Vec<EventRef>,
+    pub outcome: Option<EventRef>,
+    pub last_prompt: Option<EventRef>,
+}
+
+struct Row {
+    r: EventRef,
+    parent_id: Option<String>,
+    exit_code: Option<i64>,
+    is_error: bool,
+    tool: Option<String>,
+    server: Option<String>,
+    system: bool,
+    edit_payload: Option<String>,
+}
+
+impl Store {
+    pub fn session_summary(&self, session_id: &str) -> Result<SessionSummary> {
+        let mut stmt = self.conn().prepare_cached(
+            "SELECT id, ts, kind, summary, severity, parent_id,
+                    json_extract(payload, '$.exit_code'), json_extract(payload, '$.is_error'),
+                    json_extract(payload, '$.tool'), json_extract(payload, '$.server'),
+                    json_extract(payload, '$.system'),
+                    CASE WHEN kind = 'file_edit' THEN payload END
+             FROM events WHERE session_id = ?1 AND kind != 'usage' ORDER BY ts, seq",
+        )?;
+        let rows = stmt.query_map(params![session_id], |r| {
+            let sev: String = r.get(4)?;
+            Ok(Row {
+                r: EventRef {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    kind: r.get(2)?,
+                    summary: r.get(3)?,
+                    severity: Severity::parse(&sev),
+                },
+                parent_id: r.get(5)?,
+                exit_code: r.get::<_, Option<i64>>(6).unwrap_or(None),
+                is_error: r.get::<_, Option<i64>>(7).unwrap_or(None).unwrap_or(0) != 0,
+                tool: r.get::<_, Option<String>>(8).unwrap_or(None),
+                server: r.get::<_, Option<String>>(9).unwrap_or(None),
+                system: r.get::<_, Option<i64>>(10).unwrap_or(None).unwrap_or(0) != 0,
+                edit_payload: r.get(11)?,
+            })
+        })?;
+        let mut rows_vec = Vec::new();
+        for row in rows {
+            rows_vec.push(row?);
+        }
+        Ok(build(rows_vec))
+    }
+}
+
+fn build(rows: Vec<Row>) -> SessionSummary {
+    let mut out = SessionSummary::default();
+    let mut turns: Vec<Turn> = Vec::new();
+    let mut turn_files: Vec<HashSet<String>> = Vec::new();
+    let mut files: HashMap<String, FileStat> = HashMap::new();
+    let mut tools: HashMap<String, u32> = HashMap::new();
+    // tool call id -> (turn index, is shell command, ref)
+    let mut calls: HashMap<String, (usize, bool, EventRef)> = HashMap::new();
+    let mut issues: Vec<EventRef> = Vec::new();
+    let mut issue_ids: HashSet<String> = HashSet::new();
+    let mut push_issue = |r: &EventRef, issues: &mut Vec<EventRef>| {
+        if issue_ids.insert(r.id.clone()) {
+            issues.push(r.clone());
+        }
+    };
+
+    for row in rows {
+        let kind = row.r.kind.as_str();
+        *out.counts.entry(kind.to_owned()).or_default() += 1;
+
+        if kind == "prompt" || turns.is_empty() {
+            turns.push(Turn {
+                start: row.r.ts,
+                ..Default::default()
+            });
+            turn_files.push(HashSet::new());
+        }
+        let ti = turns.len() - 1;
+        let turn = &mut turns[ti];
+        turn.end = turn.end.max(row.r.ts);
+
+        if row.r.severity >= Severity::Warn {
+            turn.flagged += 1;
+            push_issue(&row.r, &mut issues);
+        }
+
+        match kind {
+            "prompt" => {
+                turn.prompt = Some(row.r.clone());
+                out.last_prompt = Some(row.r);
+            }
+            "assistant_message" if !row.system && !row.r.summary.is_empty() => {
+                turn.outcome = Some(row.r.clone());
+                out.outcome = Some(row.r);
+            }
+            "idle" => turn.finished = true,
+            "command_exec" => {
+                turn.commands += 1;
+                out.commands += 1;
+                if row.exit_code.is_some_and(|c| c != 0) {
+                    turn.failed += 1;
+                    out.failed_commands += 1;
+                    push_issue(&row.r, &mut issues);
+                } else {
+                    calls.insert(row.r.id.clone(), (ti, true, row.r));
+                }
+            }
+            "tool_call" | "mcp_call" | "subagent_start" => {
+                turn.tools += 1;
+                let name = match (kind, &row.tool, &row.server) {
+                    ("subagent_start", _, _) => "Subagent".to_owned(),
+                    // Claude Code names MCP tools `mcp__<server>__<tool>`: keep just the tool.
+                    ("mcp_call", Some(t), Some(s)) if !s.is_empty() => {
+                        format!("{s} · {}", t.rsplit("__").next().unwrap_or(t))
+                    }
+                    (_, Some(t), _) if !t.is_empty() => t.clone(),
+                    _ => row
+                        .r
+                        .summary
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("tool")
+                        .to_owned(),
+                };
+                *tools.entry(name).or_default() += 1;
+                if kind == "subagent_start" {
+                    out.subagents.push(row.r.clone());
+                }
+                calls.insert(row.r.id.clone(), (ti, false, row.r));
+            }
+            "file_edit" => {
+                turn.edits += 1;
+                calls.insert(row.r.id.clone(), (ti, false, row.r.clone()));
+                let payload: Value = row
+                    .edit_payload
+                    .as_deref()
+                    .and_then(|p| serde_json::from_str(p).ok())
+                    .unwrap_or(Value::Null);
+                for (path, added, removed, created) in edit_stats(&payload, &row.r.summary) {
+                    if turn_files[ti].len() < MAX_FILES_PER_TURN
+                        && turn_files[ti].insert(path.clone())
+                    {
+                        turn.files.push(path.clone());
+                    }
+                    let f = files.entry(path.clone()).or_insert(FileStat {
+                        path,
+                        edits: 0,
+                        added: 0,
+                        removed: 0,
+                        created: false,
+                        last_ts: 0,
+                    });
+                    f.edits += 1;
+                    f.added += added;
+                    f.removed += removed;
+                    f.created |= created;
+                    f.last_ts = f.last_ts.max(row.r.ts);
+                }
+            }
+            "tool_result" if row.is_error => {
+                if let Some((cti, is_cmd, call)) = row.parent_id.as_ref().and_then(|p| calls.get(p))
+                {
+                    let t = &mut turns[*cti];
+                    if *is_cmd {
+                        t.failed += 1;
+                        out.failed_commands += 1;
+                    } else {
+                        t.errors += 1;
+                    }
+                    let mut r = call.clone();
+                    r.summary = format!("{} → {}", r.summary, row.r.summary);
+                    push_issue(&r, &mut issues);
+                }
+            }
+            "error" => {
+                turn.errors += 1;
+                push_issue(&row.r, &mut issues);
+            }
+            "permission_request" => push_issue(&row.r, &mut issues),
+            _ => {}
+        }
+    }
+
+    out.turn_count = turns.iter().filter(|t| t.prompt.is_some()).count() as u32;
+    let skip = turns.len().saturating_sub(MAX_TURNS);
+    out.turns = turns.into_iter().skip(skip).collect();
+
+    let mut files: Vec<FileStat> = files.into_values().collect();
+    files.sort_by(|a, b| b.edits.cmp(&a.edits).then(b.last_ts.cmp(&a.last_ts)));
+    out.files = files;
+
+    let mut tools: Vec<Count> = tools
+        .into_iter()
+        .map(|(name, n)| Count { name, n })
+        .collect();
+    tools.sort_by(|a, b| b.n.cmp(&a.n).then(a.name.cmp(&b.name)));
+    out.tools = tools;
+
+    issues.sort_by_key(|a| std::cmp::Reverse(a.ts));
+    issues.truncate(MAX_ISSUES);
+    out.issues = issues;
+    out
+}
+
+/// (path, lines added, lines removed, created) for each file in a file_edit payload.
+/// Handles Claude-style `edits` (old/new strings) and Codex-style `files` (unified diff or content).
+fn edit_stats(p: &Value, fallback: &str) -> Vec<(String, u32, u32, bool)> {
+    let lines = |s: Option<&str>| {
+        s.map_or(0, |s| {
+            if s.is_empty() {
+                0
+            } else {
+                s.lines().count() as u32
+            }
+        })
+    };
+    if let Some(files) = p.get("files").and_then(Value::as_array) {
+        return files
+            .iter()
+            .filter_map(|f| {
+                let path = f.get("path").and_then(Value::as_str)?.to_owned();
+                let created = f.get("change").and_then(Value::as_str) == Some("add");
+                let (mut a, mut r) = (0, 0);
+                if let Some(diff) = f.get("diff").and_then(Value::as_str) {
+                    for l in diff.lines() {
+                        if l.starts_with('+') && !l.starts_with("+++") {
+                            a += 1;
+                        } else if l.starts_with('-') && !l.starts_with("---") {
+                            r += 1;
+                        }
+                    }
+                } else {
+                    a = lines(f.get("content").and_then(Value::as_str));
+                }
+                Some((path, a, r, created))
+            })
+            .collect();
+    }
+    let path = p
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_owned();
+    let (mut a, mut r) = (0, 0);
+    for e in p
+        .get("edits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        r += lines(e.get("old_string").and_then(Value::as_str));
+        a += lines(e.get("new_string").and_then(Value::as_str));
+    }
+    let created = p.get("create").and_then(Value::as_bool).unwrap_or(false);
+    vec![(path, a, r, created)]
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::schema::*;
+    use crate::store::Store;
+    use serde_json::json;
+
+    fn ev(id: &str, ts: i64, kind: EventKind, summary: &str, payload: serde_json::Value) -> Event {
+        Event::new(id, "s1", "test", ts, kind, summary, payload)
+    }
+
+    #[test]
+    fn summarizes_turns_files_and_issues() {
+        let mut st = Store::open_in_memory().unwrap();
+        let mut res = ev(
+            "r1",
+            4,
+            EventKind::ToolResult,
+            "Error: boom",
+            json!({"is_error": true}),
+        );
+        res.parent_id = Some("c1".into());
+        let b = Batch {
+            sessions: vec![SessionPatch::new("s1", "test")],
+            events: vec![
+                ev("p1", 1, EventKind::Prompt, "fix the build", json!({})),
+                ev(
+                    "t1",
+                    2,
+                    EventKind::ToolCall,
+                    "Read main.rs",
+                    json!({"tool": "Read"}),
+                ),
+                ev(
+                    "c1",
+                    3,
+                    EventKind::CommandExec,
+                    "cargo build",
+                    json!({"command": "cargo build"}),
+                ),
+                res,
+                ev(
+                    "e1",
+                    5,
+                    EventKind::FileEdit,
+                    "src/main.rs",
+                    json!({"path": "src/main.rs", "edits": [{"old_string": "a\nb", "new_string": "a\nb\nc"}]}),
+                ),
+                ev("m1", 6, EventKind::AssistantMessage, "Fixed it.", json!({})),
+                ev("i1", 7, EventKind::Idle, "Finished", json!({})),
+                ev("p2", 8, EventKind::Prompt, "now add tests", json!({})),
+                ev(
+                    "e2",
+                    9,
+                    EventKind::FileEdit,
+                    "patch",
+                    json!({"path": "t.rs", "files": [{"path": "t.rs", "change": "add", "content": "x\ny"}]}),
+                ),
+                ev(
+                    "c2",
+                    10,
+                    EventKind::CommandExec,
+                    "cargo test",
+                    json!({"exit_code": 101}),
+                ),
+            ],
+        };
+        st.ingest(b, 0).unwrap();
+        let s = st.session_summary("s1").unwrap();
+
+        assert_eq!(s.turn_count, 2);
+        let t1 = &s.turns[0];
+        assert_eq!(t1.prompt.as_ref().unwrap().summary, "fix the build");
+        assert_eq!((t1.commands, t1.failed, t1.edits, t1.tools), (1, 1, 1, 1));
+        assert!(t1.finished);
+        assert_eq!(t1.outcome.as_ref().unwrap().summary, "Fixed it.");
+        assert_eq!(t1.files, ["src/main.rs"]);
+        assert_eq!(s.turns[1].failed, 1);
+
+        assert_eq!((s.commands, s.failed_commands), (2, 2));
+        let main = s.files.iter().find(|f| f.path == "src/main.rs").unwrap();
+        assert_eq!((main.added, main.removed, main.created), (3, 2, false));
+        let t = s.files.iter().find(|f| f.path == "t.rs").unwrap();
+        assert_eq!((t.added, t.created), (2, true));
+        assert_eq!(s.tools[0].name, "Read");
+        assert_eq!(s.issues.len(), 2, "two failed commands");
+        assert_eq!(s.issues[0].id, "c2", "newest first");
+        assert!(s.issues[1].summary.contains("Error: boom"));
+        assert_eq!(s.outcome.unwrap().summary, "Fixed it.");
+        assert_eq!(s.last_prompt.unwrap().summary, "now add tests");
+    }
+
+    #[test]
+    fn light_events_drop_payload_but_keep_flags() {
+        let mut st = Store::open_in_memory().unwrap();
+        let b = Batch {
+            sessions: vec![SessionPatch::new("s1", "test")],
+            events: vec![ev(
+                "c1",
+                1,
+                EventKind::CommandExec,
+                "ls",
+                json!({"command": "ls", "output": "secret-ish output", "exit_code": 2}),
+            )],
+        };
+        st.ingest(b, 0).unwrap();
+        let light = st
+            .events_filtered(&crate::store::EventFilter {
+                session_id: "s1",
+                limit: 10,
+                light: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(light[0].payload["exit_code"], 2);
+        assert!(light[0].payload.get("output").is_none());
+        let (full, _) = st.event("c1").unwrap().unwrap();
+        assert_eq!(full.payload["output"], "secret-ish output");
+    }
+}

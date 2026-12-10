@@ -77,6 +77,10 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     );
     "#,
+    // 2: time-range scans for the activity chart and the global feed
+    r#"
+    CREATE INDEX events_ts ON events(ts);
+    "#,
 ];
 
 /// Everything that changed because of one `ingest` call; the daemon broadcasts it.
@@ -113,6 +117,35 @@ pub struct UsageRow {
     pub output: i64,
     pub cache_read: i64,
     pub cache_write: i64,
+}
+
+/// Small flags kept in "light" event lists instead of the full payload.
+const LIGHT_PAYLOAD: &str = "json_object(
+    'exit_code', json_extract(payload, '$.exit_code'),
+    'is_error', json_extract(payload, '$.is_error'),
+    'tool', json_extract(payload, '$.tool'),
+    'path', json_extract(payload, '$.path'),
+    'system', json_extract(payload, '$.system'),
+    'light', 1)";
+
+#[derive(Debug, Default)]
+pub struct EventFilter<'a> {
+    pub session_id: &'a str,
+    pub before_seq: Option<i64>,
+    pub from_ts: Option<i64>,
+    pub to_ts: Option<i64>,
+    pub limit: i64,
+    pub light: bool,
+}
+
+/// Event counts per time bucket, agent and kind (for the activity charts).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActivityRow {
+    /// Bucket start, epoch milliseconds.
+    pub t: i64,
+    pub agent: String,
+    pub kind: String,
+    pub n: i64,
 }
 
 impl Store {
@@ -283,19 +316,59 @@ impl Store {
         before_seq: Option<i64>,
         limit: i64,
     ) -> Result<Vec<Event>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, payload, severity FROM events
-             WHERE session_id = ?1 AND kind != 'usage' AND seq < ?2
-             ORDER BY ts DESC, seq DESC LIMIT ?3",
-        )?;
+        self.events_filtered(&EventFilter {
+            session_id,
+            before_seq,
+            limit,
+            ..Default::default()
+        })
+    }
+
+    /// Events of a session, ascending. With `light`, the payload is replaced by a few small
+    /// flags (exit code, error, tool, path), so lists never carry full prompts, output or diffs;
+    /// `event` loads one event in full on demand.
+    pub fn events_filtered(&self, f: &EventFilter) -> Result<Vec<Event>> {
+        let payload = if f.light { LIGHT_PAYLOAD } else { "payload" };
+        let sql = format!(
+            "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, {payload}, severity FROM events
+             WHERE session_id = ?1 AND kind != 'usage' AND seq < ?2 AND ts >= ?3 AND ts <= ?4
+             ORDER BY ts DESC, seq DESC LIMIT ?5"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut v = stmt
             .query_map(
-                params![session_id, before_seq.unwrap_or(i64::MAX), limit],
+                params![
+                    f.session_id,
+                    f.before_seq.unwrap_or(i64::MAX),
+                    f.from_ts.unwrap_or(i64::MIN),
+                    f.to_ts.unwrap_or(i64::MAX),
+                    f.limit
+                ],
                 event_from_row,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         v.reverse();
         Ok(v)
+    }
+
+    /// One event in full, plus the tool result answering it (if any).
+    pub fn event(&self, id: &str) -> Result<Option<(Event, Option<Event>)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, payload, severity FROM events WHERE id = ?1",
+        )?;
+        let Some(ev) = stmt.query_row([id], event_from_row).optional()? else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, payload, severity FROM events
+             WHERE parent_id = ?1 AND kind = 'tool_result' ORDER BY seq LIMIT 1",
+        )?;
+        let result = stmt.query_row([id], event_from_row).optional()?;
+        Ok(Some((ev, result)))
+    }
+
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     pub fn attention(&self, status: Option<AttentionStatus>, limit: i64) -> Result<Vec<Attention>> {
@@ -377,6 +450,37 @@ impl Store {
                 cache_write: r.get(6)?,
             })
         })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Event counts since `since`, bucketed by `bucket_ms`. Usage records are excluded.
+    pub fn activity(&self, since: i64, bucket_ms: i64) -> Result<Vec<ActivityRow>> {
+        let bucket = bucket_ms.max(1000);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT (ts / ?2) * ?2 AS t, agent, kind, COUNT(*) FROM events
+             WHERE ts >= ?1 AND kind != 'usage'
+             GROUP BY t, agent, kind ORDER BY t",
+        )?;
+        let rows = stmt.query_map(params![since, bucket], |r| {
+            Ok(ActivityRow {
+                t: r.get(0)?,
+                agent: r.get(1)?,
+                kind: r.get(2)?,
+                n: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Newest events across all sessions (the global live feed), newest first.
+    /// Tool results, thinking and usage records are left out: the feed shows actions.
+    pub fn recent_events(&self, limit: i64) -> Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, payload, severity FROM events
+             WHERE kind NOT IN ('usage', 'tool_result', 'thinking')
+             ORDER BY ts DESC, seq DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], event_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -593,6 +697,50 @@ mod tests {
 
     fn ev(id: &str, ts: i64, kind: EventKind, summary: &str, payload: Value) -> Event {
         Event::new(id, "s1", "test", ts, kind, summary, payload)
+    }
+
+    #[test]
+    fn activity_buckets_and_recent_feed() {
+        let mut st = Store::open_in_memory().unwrap();
+        let t0 = 3_600_000 * 1000; // bucket-aligned
+        let b = Batch {
+            sessions: vec![SessionPatch::new("s1", "test")],
+            events: vec![
+                ev("p", t0, EventKind::Prompt, "go", json!({})),
+                ev("c1", t0 + 10, EventKind::CommandExec, "ls", json!({})),
+                ev(
+                    "c2",
+                    t0 + 3_600_000,
+                    EventKind::CommandExec,
+                    "ls",
+                    json!({}),
+                ),
+                ev("r", t0 + 3_600_001, EventKind::ToolResult, "ok", json!({})),
+                ev(
+                    "u",
+                    t0 + 3_600_002,
+                    EventKind::Usage,
+                    "",
+                    json!({"input": 1}),
+                ),
+            ],
+        };
+        st.ingest(b, t0).unwrap();
+        let rows = st.activity(t0, 3_600_000).unwrap();
+        let n = |t: i64, k: &str| {
+            rows.iter()
+                .find(|r| r.t == t && r.kind == k)
+                .map(|r| r.n)
+                .unwrap_or(0)
+        };
+        assert_eq!(n(t0, "prompt"), 1);
+        assert_eq!(n(t0, "command_exec"), 1);
+        assert_eq!(n(t0 + 3_600_000, "command_exec"), 1);
+        assert!(rows.iter().all(|r| r.kind != "usage"));
+
+        let feed = st.recent_events(10).unwrap();
+        let ids: Vec<_> = feed.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["c2", "c1", "p"], "newest first, no results or usage");
     }
 
     #[test]

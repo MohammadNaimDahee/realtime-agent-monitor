@@ -1,4 +1,4 @@
-// Mirror of crates/fleetperch-core/src/schema.rs (SCHEMA_VERSION 1).
+// Mirror of crates/fleetperch-core/src/schema.rs (SCHEMA_VERSION 1) and summary.rs.
 // TODO: generate with ts-rs (see the event-schema-change skill) instead of hand-maintaining.
 
 export type EventKind =
@@ -31,9 +31,15 @@ export interface AgentEvent {
   ts: number;
   kind: EventKind;
   summary: string;
+  /** Full payload, or only small flags (`light: 1`) in list responses. */
   payload: Record<string, unknown>;
   severity: Severity;
   seq: number;
+}
+
+export interface EventDetail {
+  event: AgentEvent;
+  result: AgentEvent | null;
 }
 
 export interface Session {
@@ -86,10 +92,63 @@ export interface UsageRow {
   cache_write: number;
 }
 
+export interface ActivityRow {
+  t: number;
+  agent: string;
+  kind: EventKind;
+  n: number;
+}
+
 export interface AgentInfo {
   id: string;
   name: string;
   detected: boolean;
+}
+
+export interface EventRef {
+  id: string;
+  ts: number;
+  kind: EventKind;
+  summary: string;
+  severity: Severity;
+}
+
+export interface Turn {
+  prompt: EventRef | null;
+  start: number;
+  end: number;
+  commands: number;
+  failed: number;
+  edits: number;
+  tools: number;
+  errors: number;
+  flagged: number;
+  files: string[];
+  outcome: EventRef | null;
+  finished: boolean;
+}
+
+export interface FileStat {
+  path: string;
+  edits: number;
+  added: number;
+  removed: number;
+  created: boolean;
+  last_ts: number;
+}
+
+export interface SessionSummary {
+  counts: Partial<Record<EventKind, number>>;
+  turns: Turn[];
+  turn_count: number;
+  files: FileStat[];
+  tools: { name: string; n: number }[];
+  commands: number;
+  failed_commands: number;
+  issues: EventRef[];
+  subagents: EventRef[];
+  outcome: EventRef | null;
+  last_prompt: EventRef | null;
 }
 
 export type LiveMessage =

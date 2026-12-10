@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Bot,
@@ -7,8 +8,9 @@ import {
   ChevronRight,
   FilePen,
   Hand,
-  Plug,
+  Loader2,
   Play,
+  Plug,
   Square,
   Terminal,
   User,
@@ -16,227 +18,161 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import type { AgentEvent } from "../types";
-import { clock, SEVERITY_STYLE, str } from "../format";
+import { api, keys } from "../api";
+import type { AgentEvent, EventKind } from "../types";
+import { clock, clockSec, KIND_LABEL, str } from "../format";
+import { CopyButton, cx, SeverityBadge, Tag } from "./ui";
 
-/** Renders one timeline entry. `result` is the tool_result answering this call, if any. */
-export function EventView({ ev, result }: { ev: AgentEvent; result?: AgentEvent }) {
-  const p = ev.payload;
-  const flagged = ev.severity !== "none" && ev.severity !== "info";
-  const frame = flagged ? `border ${SEVERITY_STYLE[ev.severity]}` : "";
+const ICON: Partial<Record<EventKind, { I: typeof User; c: string }>> = {
+  prompt: { I: User, c: "text-accent-fg" },
+  assistant_message: { I: Bot, c: "text-fg-2" },
+  thinking: { I: Brain, c: "text-fg-3" },
+  command_exec: { I: Terminal, c: "text-good-fg" },
+  file_edit: { I: FilePen, c: "text-warn-fg" },
+  tool_call: { I: Wrench, c: "text-fg-2" },
+  mcp_call: { I: Plug, c: "text-fg-2" },
+  subagent_start: { I: Users, c: "text-fg-2" },
+  subagent_stop: { I: Users, c: "text-fg-3" },
+  permission_request: { I: Hand, c: "text-warn-fg" },
+  error: { I: AlertTriangle, c: "text-crit-fg" },
+  tool_result: { I: ChevronRight, c: "text-fg-3" },
+  idle: { I: CheckCircle2, c: "text-good-fg" },
+  session_start: { I: Play, c: "text-fg-3" },
+  session_end: { I: Square, c: "text-fg-3" },
+};
 
-  switch (ev.kind) {
-    case "prompt":
-      return (
-        <Row icon={<User className="size-4 text-sky-300" />} ts={ev.ts}>
-          <div className="rounded-lg bg-sky-950/50 border border-sky-900/60 px-3 py-2 whitespace-pre-wrap break-words text-sky-50">
-            {str(p.text) || ev.summary}
-          </div>
-        </Row>
-      );
-    case "assistant_message":
-      return (
-        <Row icon={<Bot className="size-4 text-violet-300" />} ts={ev.ts}>
-          <div className={`whitespace-pre-wrap break-words ${p.system ? "text-slate-500 italic" : "text-slate-100"}`}>
-            {str(p.text) || ev.summary}
-          </div>
-        </Row>
-      );
-    case "thinking":
-      return (
-        <Row icon={<Brain className="size-4 text-slate-400" />} ts={ev.ts}>
-          <Collapsible label={<span className="text-slate-400 italic">Thinking: {ev.summary}</span>}>
-            <pre className="text-slate-400 whitespace-pre-wrap text-xs">{str(p.text)}</pre>
-          </Collapsible>
-        </Row>
-      );
-    case "command_exec": {
-      const exit = (result?.payload.is_error ? 1 : undefined) ?? (p.exit_code as number | null | undefined);
-      const output = str(p.output) || str(result?.payload.output);
-      return (
-        <Row icon={<Terminal className="size-4 text-emerald-300" />} ts={ev.ts}>
-          <div className={`rounded-lg bg-slate-950 ${frame || "border border-slate-800"} overflow-hidden`}>
-            <div className="flex items-start gap-2 px-3 py-2 font-mono text-[13px]">
-              <span className="text-emerald-400 select-none">$</span>
-              <span className="whitespace-pre-wrap break-all text-slate-100 flex-1">{str(p.command) || ev.summary}</span>
-              {exit != null && exit !== 0 && <Badge tone="red">exit {exit}</Badge>}
-              {flagged && <Badge tone="amber">{ev.severity}</Badge>}
-            </div>
-            {typeof p.description === "string" && p.description && (
-              <div className="px-3 -mt-1 pb-2 text-xs text-slate-500">{p.description}</div>
-            )}
-            {output && (
-              <Collapsible label={<span className="text-xs text-slate-500">output</span>} className="border-t border-slate-800 px-3 py-1">
-                <pre className="text-xs text-slate-300 whitespace-pre-wrap break-all max-h-96 overflow-auto">{output}</pre>
-              </Collapsible>
-            )}
-          </div>
-        </Row>
-      );
-    }
-    case "file_edit":
-      return (
-        <Row icon={<FilePen className="size-4 text-amber-300" />} ts={ev.ts}>
-          <div className={`rounded-lg bg-slate-950 ${frame || "border border-slate-800"} overflow-hidden`}>
-            <div className="px-3 py-2 text-sm text-slate-200 font-mono break-all">{ev.summary}</div>
-            <Collapsible label={<span className="text-xs text-slate-500">diff</span>} className="border-t border-slate-800 px-3 py-1" defaultOpen>
-              <Diff payload={p} />
-            </Collapsible>
-            {result?.payload.is_error === true && <ResultLine ev={result} />}
-          </div>
-        </Row>
-      );
-    case "tool_call":
-    case "mcp_call":
-    case "subagent_start":
-      return (
-        <Row
-          icon={
-            ev.kind === "mcp_call" ? (
-              <Plug className="size-4 text-fuchsia-300" />
-            ) : ev.kind === "subagent_start" ? (
-              <Users className="size-4 text-indigo-300" />
-            ) : (
-              <Wrench className="size-4 text-slate-300" />
-            )
-          }
-          ts={ev.ts}
-        >
-          <div className={`rounded-lg ${frame || "border border-slate-800"} bg-slate-900/60`}>
-            <Collapsible
-              className="px-3 py-1.5"
-              label={
-                <span className="text-sm text-slate-200 break-all">
-                  {ev.kind === "subagent_start" && <span className="text-indigo-300">Subagent · </span>}
-                  {ev.summary}
-                  {flagged && <Badge tone="amber">{ev.severity}</Badge>}
-                </span>
-              }
-            >
-              <pre className="text-xs text-slate-400 whitespace-pre-wrap break-all max-h-80 overflow-auto">{str(p.input ?? p)}</pre>
-            </Collapsible>
-            {result && <ResultLine ev={result} />}
-          </div>
-        </Row>
-      );
-    case "tool_result":
-      // Orphan result (its call is outside the loaded window).
-      return (
-        <Row icon={<ChevronRight className="size-4 text-slate-500" />} ts={ev.ts}>
-          <ResultLine ev={ev} />
-        </Row>
-      );
-    case "permission_request":
-      return (
-        <Row icon={<Hand className="size-4 text-amber-300" />} ts={ev.ts}>
-          <div className="rounded-lg border border-amber-600/70 bg-amber-950/40 px-3 py-2 text-amber-100">{ev.summary}</div>
-        </Row>
-      );
-    case "error":
-      return (
-        <Row icon={<AlertTriangle className="size-4 text-red-400" />} ts={ev.ts}>
-          <div className="rounded-lg border border-red-700/70 bg-red-950/40 px-3 py-2 text-red-100 whitespace-pre-wrap">{ev.summary}</div>
-        </Row>
-      );
-    case "idle":
-      return (
-        <div className="flex items-center gap-3 py-3 text-xs text-emerald-400/80">
-          <CheckCircle2 className="size-4" />
-          <span>{ev.summary}</span>
-          <span className="flex-1 border-t border-dashed border-emerald-900/70" />
-          <span className="text-slate-600 tabular-nums">{clock(ev.ts)}</span>
-        </div>
-      );
-    case "session_start":
-    case "session_end":
-    case "subagent_stop":
-      return (
-        <div className="flex items-center gap-3 py-2 text-xs text-slate-500">
-          {ev.kind === "session_end" ? <Square className="size-3.5" /> : <Play className="size-3.5" />}
-          <span>{ev.summary}</span>
-          <span className="flex-1 border-t border-slate-800" />
-          <span className="tabular-nums">{clock(ev.ts)}</span>
-        </div>
-      );
-    default:
-      return (
-        <Row icon={<ChevronRight className="size-4 text-slate-500" />} ts={ev.ts}>
-          <span className="text-slate-400 text-sm">{ev.summary}</span>
-        </Row>
-      );
-  }
+export function KindIcon({ kind, className = "size-3.5" }: { kind: EventKind; className?: string }) {
+  const k = ICON[kind] ?? { I: ChevronRight, c: "text-fg-3" };
+  return <k.I className={cx(className, k.c, "shrink-0")} aria-hidden />;
 }
 
-function Row({ icon, ts, children }: { icon: React.ReactNode; ts: number; children: React.ReactNode }) {
+/**
+ * One line per event: the summary and a few flags. Nothing else is loaded until the user expands
+ * the row; then the full event (prompt text, output, diff) is fetched on demand.
+ */
+export function EventRow({ ev, result, compact = false }: { ev: AgentEvent; result?: AgentEvent; compact?: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (ev.kind === "idle" || ev.kind === "session_start" || ev.kind === "session_end" || ev.kind === "subagent_stop") {
+    return (
+      <div className="flex items-center gap-2.5 py-1.5 pl-1 text-[11px] text-fg-3">
+        <KindIcon kind={ev.kind} />
+        <span className={ev.kind === "idle" ? "text-good-fg" : ""}>{ev.summary || KIND_LABEL[ev.kind]}</span>
+        <span className="flex-1 border-t border-dashed border-line" />
+        <span className="tabular-nums">{clock(ev.ts)}</span>
+      </div>
+    );
+  }
+  const exit = ev.payload.exit_code as number | null | undefined;
+  const failed = (exit != null && exit !== 0) || result?.payload.is_error === true || result?.payload.is_error === 1;
+  const isPrompt = ev.kind === "prompt";
+  const system = ev.kind === "assistant_message" && !!ev.payload.system;
+
   return (
-    <div className="flex gap-3 py-1.5 group">
-      <div className="pt-1 shrink-0">{icon}</div>
-      <div className="flex-1 min-w-0 text-sm">{children}</div>
-      <div className="pt-1 text-[11px] text-slate-600 tabular-nums shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
-        {clock(ts)}
+    <div className={cx("group rounded-lg", isPrompt && "my-1.5 border border-accent/20 bg-accent/[0.06]", open && !isPrompt && "bg-sunken/60 ring-1 ring-line")}>
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent">
+        <span className="mt-[3px]">
+          <KindIcon kind={ev.kind} />
+        </span>
+        <span className={cx("min-w-0 flex-1 text-[13px] leading-5", compact ? "truncate" : "line-clamp-2 break-words", isPrompt ? "text-fg font-medium" : system ? "text-fg-3 italic" : ev.kind === "command_exec" ? "font-mono text-[12px] text-fg" : ev.kind === "thinking" ? "text-fg-3 italic" : "text-fg-2")}>
+          {ev.kind === "command_exec" && <span className="text-good-fg select-none mr-1.5">$</span>}
+          {ev.summary || KIND_LABEL[ev.kind]}
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 pt-px">
+          {failed && (
+            <Tag tone="crit">
+              <XCircle className="size-3" />
+              {exit != null && exit !== 0 ? `exit ${exit}` : "failed"}
+            </Tag>
+          )}
+          {ev.severity !== "none" && ev.severity !== "info" && <SeverityBadge severity={ev.severity} />}
+          <span className="text-[11px] tabular-nums text-fg-3 w-16 whitespace-nowrap text-right">{clock(ev.ts)}</span>
+          <ChevronRight className={cx("size-3.5 text-fg-3 transition-transform", open && "rotate-90")} />
+        </span>
+      </button>
+      {open && <EventDetail id={ev.id} />}
+    </div>
+  );
+}
+
+/** Full content of one event, fetched lazily. */
+export function EventDetail({ id }: { id: string }) {
+  const q = useQuery({ queryKey: keys.event(id), queryFn: () => api.event(id), staleTime: Infinity });
+  if (q.isLoading)
+    return (
+      <div className="flex items-center gap-2 px-9 pb-3 text-xs text-fg-3">
+        <Loader2 className="size-3.5 animate-spin" /> Loading…
+      </div>
+    );
+  if (!q.data) return <div className="px-9 pb-3 text-xs text-crit-fg">Couldn't load this event.</div>;
+  const { event: ev, result } = q.data;
+  const p = ev.payload;
+  return (
+    <div className="animate-in px-2 pb-2.5 pl-8 space-y-2 text-[13px]">
+      {(() => {
+        switch (ev.kind) {
+          case "prompt":
+          case "assistant_message":
+          case "thinking":
+          case "error":
+          case "permission_request":
+            return <Block text={str(p.text) || ev.summary} />;
+          case "command_exec": {
+            const out = str(p.output) || str(result?.payload.output);
+            return (
+              <>
+                <Code label="Command" text={str(p.command) || ev.summary} copy />
+                {typeof p.description === "string" && p.description && <p className="text-xs text-fg-3">{p.description}</p>}
+                {out ? <Code label="Output" text={out} /> : <p className="text-xs text-fg-3">No output captured.</p>}
+              </>
+            );
+          }
+          case "file_edit":
+            return (
+              <>
+                <Diff payload={p} />
+                {result?.payload.is_error === true && <Code label="Error" text={str(result.payload.output)} />}
+              </>
+            );
+          default:
+            return (
+              <>
+                <Code label="Input" text={str(p.input ?? p)} />
+                {result && <Code label={result.payload.is_error ? "Error" : "Result"} text={str(result.payload.output) || result.summary} />}
+              </>
+            );
+        }
+      })()}
+      <div className="text-[10px] text-fg-3 tabular-nums">
+        {clockSec(ev.ts)} · {KIND_LABEL[ev.kind]}
       </div>
     </div>
   );
 }
 
-function ResultLine({ ev }: { ev: AgentEvent }) {
-  const err = ev.payload.is_error === true;
-  return (
-    <Collapsible
-      className="border-t border-slate-800 px-3 py-1"
-      label={
-        <span className={`text-xs ${err ? "text-red-300" : "text-slate-500"} inline-flex items-center gap-1`}>
-          {err && <XCircle className="size-3.5" />}
-          {ev.summary || "(no output)"}
-        </span>
-      }
-    >
-      <pre className="text-xs text-slate-300 whitespace-pre-wrap break-all max-h-96 overflow-auto">{str(ev.payload.output)}</pre>
-    </Collapsible>
-  );
+function Block({ text }: { text: string }) {
+  return <div className="max-h-[28rem] overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-panel px-3 py-2 text-fg-2 leading-relaxed">{text}</div>;
 }
 
-function Collapsible({
-  label,
-  children,
-  className = "",
-  defaultOpen = false,
-}: {
-  label: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-  defaultOpen?: boolean;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
+function Code({ label, text, copy }: { label: string; text: string; copy?: boolean }) {
   return (
-    <div className={className}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="flex items-start gap-1 text-left w-full hover:opacity-90 focus-visible:outline focus-visible:outline-sky-500 rounded"
-      >
-        <ChevronRight className={`size-3.5 mt-0.5 shrink-0 text-slate-500 transition-transform ${open ? "rotate-90" : ""}`} />
-        <span className="min-w-0">{label}</span>
-      </button>
-      {open && <div className="mt-1 pl-4">{children}</div>}
+    <div className="rounded-md border border-line bg-sunken overflow-hidden">
+      <div className="flex items-center justify-between border-b border-line px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-fg-3">
+        {label}
+        {copy && <CopyButton text={text} label={`Copy ${label.toLowerCase()}`} />}
+      </div>
+      <pre className="max-h-96 overflow-auto px-3 py-2 font-mono text-[12px] leading-relaxed text-fg-2 whitespace-pre-wrap break-all">{text}</pre>
     </div>
   );
 }
 
-function Badge({ tone, children }: { tone: "red" | "amber"; children: React.ReactNode }) {
-  const c = tone === "red" ? "bg-red-900/60 text-red-200" : "bg-amber-900/60 text-amber-200";
-  return <span className={`ml-2 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide ${c}`}>{children}</span>;
-}
-
 /** Claude-style old/new edits, Codex unified diffs, or whole new files. */
-function Diff({ payload }: { payload: Record<string, unknown> }) {
+export function Diff({ payload }: { payload: Record<string, unknown> }) {
   const edits = Array.isArray(payload.edits) ? (payload.edits as Record<string, unknown>[]) : [];
   const files = Array.isArray(payload.files) ? (payload.files as Record<string, unknown>[]) : [];
   return (
-    <div className="font-mono text-xs max-h-[28rem] overflow-auto space-y-2">
+    <div className="rounded-md border border-line bg-sunken font-mono text-[12px] max-h-[28rem] overflow-auto py-1">
       {edits.map((e, i) => (
-        <div key={i}>
+        <div key={i} className={i ? "border-t border-line mt-1 pt-1" : ""}>
           {str(e.old_string)
             .split("\n")
             .filter((l, j, a) => l !== "" || j < a.length - 1)
@@ -251,29 +187,29 @@ function Diff({ payload }: { payload: Record<string, unknown> }) {
         </div>
       ))}
       {files.map((f, i) => (
-        <div key={i}>
-          <div className="text-slate-400 py-0.5">
-            {str(f.path)} <span className="text-slate-600">({str(f.change)})</span>
+        <div key={i} className={i ? "border-t border-line mt-1 pt-1" : ""}>
+          <div className="px-3 py-0.5 text-fg-3">
+            {str(f.path)} <span className="opacity-70">({str(f.change)})</span>
           </div>
           {f.diff
             ? str(f.diff)
                 .split("\n")
-                .map((l, j) => <DiffLine key={j} sign={l[0] === "+" ? "+" : l[0] === "-" ? "-" : l.startsWith("@@") ? "@" : " "} text={l.slice(l.startsWith("@@") ? 0 : 1)} />)
+                .map((l, j) => <DiffLine key={j} sign={l.startsWith("@@") ? "@" : l[0] === "+" ? "+" : l[0] === "-" ? "-" : " "} text={l.startsWith("@@") ? l : l.slice(1)} />)
             : str(f.content)
                 .split("\n")
                 .map((l, j) => <DiffLine key={j} sign="+" text={l} />)}
         </div>
       ))}
+      {!edits.length && !files.length && <p className="px-3 py-1 text-fg-3 font-sans text-xs">No diff recorded.</p>}
     </div>
   );
 }
 
 function DiffLine({ sign, text }: { sign: string; text: string }) {
-  const style =
-    sign === "+" ? "bg-emerald-950/60 text-emerald-200" : sign === "-" ? "bg-red-950/60 text-red-200" : sign === "@" ? "text-sky-400" : "text-slate-400";
+  const style = sign === "+" ? "bg-good/10 text-good-fg" : sign === "-" ? "bg-crit/10 text-crit-fg" : sign === "@" ? "text-accent-fg" : "text-fg-3";
   return (
-    <div className={`whitespace-pre-wrap break-all px-1 ${style}`}>
-      <span className="select-none opacity-60 mr-2">{sign === "@" ? "" : sign}</span>
+    <div className={cx("whitespace-pre-wrap break-all px-3", style)}>
+      <span className="mr-2 inline-block w-2 select-none opacity-60">{sign === "@" ? "" : sign}</span>
       {text}
     </div>
   );

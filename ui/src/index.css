@@ -1,15 +1,152 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-:root {
+/* Design tokens. Components use roles (bg-panel, text-fg-2, border-line …), never raw colors,
+   so light and dark are each selected values rather than an automatic flip. */
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-sunken: var(--sunken);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-good: var(--good);
+  --color-good-fg: var(--good-fg);
+  --color-warn: var(--warn);
+  --color-warn-fg: var(--warn-fg);
+  --color-serious: var(--serious);
+  --color-serious-fg: var(--serious-fg);
+  --color-crit: var(--crit);
+  --color-crit-fg: var(--crit-fg);
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+
+  --animate-in: fp-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-flash: fp-flash 1.2s ease-out;
+}
+
+:root,
+[data-theme="dark"] {
   color-scheme: dark;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --canvas: #0a0b0e;
+  --panel: #111318;
+  --raised: #181b21;
+  --sunken: #0c0d11;
+  --hover: rgb(255 255 255 / 0.04);
+  --line: rgb(255 255 255 / 0.07);
+  --line-strong: rgb(255 255 255 / 0.13);
+  --fg: #eceef2;
+  --fg-2: #a2a8b4;
+  --fg-3: #6c7380;
+  --accent: #4b93f2;
+  --accent-fg: #8cbcff;
+  --good: #0aac23;
+  --good-fg: #53c556;
+  --warn: #fbb315;
+  --warn-fg: #f8c650;
+  --serious: #f18a59;
+  --serious-fg: #f6a47c;
+  --crit: #dc3c3d;
+  --crit-fg: #f47a7a;
+  --grid: #24272e;
+  --axis: #3b3f47;
+  /* Agent identity: validated categorical slots, fixed order copilot, claude, codex, opencode. */
+  --agent-copilot: #338ced;
+  --agent-claude-code: #e76624;
+  --agent-codex: #00a888;
+  --agent-opencode: #9887ef;
+  --agent-other: #7b8494;
+  --seq: #338ced;
+  --glow: radial-gradient(1200px 500px at 15% -10%, rgb(75 147 242 / 0.09), transparent 60%),
+    radial-gradient(900px 400px at 100% 0%, rgb(231 102 36 / 0.05), transparent 60%);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #f6f7f9;
+  --panel: #ffffff;
+  --raised: #ffffff;
+  --sunken: #f1f3f6;
+  --hover: rgb(15 23 42 / 0.04);
+  --line: rgb(15 23 42 / 0.08);
+  --line-strong: rgb(15 23 42 / 0.15);
+  --fg: #14161a;
+  --fg-2: #555c68;
+  --fg-3: #8a909b;
+  --accent: #2370cd;
+  --accent-fg: #1b5fb5;
+  --good: #0aac23;
+  --good-fg: #006c10;
+  --warn: #fbb315;
+  --warn-fg: #8a5a00;
+  --serious: #f18a59;
+  --serious-fg: #a64614;
+  --crit: #dc3c3d;
+  --crit-fg: #b42324;
+  --grid: #e9ebef;
+  --axis: #c6cad1;
+  --agent-copilot: #257de0;
+  --agent-claude-code: #f47230;
+  --agent-codex: #00b894;
+  --agent-opencode: #6a4ce2;
+  --agent-other: #8a919e;
+  --seq: #257de0;
+  --glow: radial-gradient(1200px 500px at 15% -10%, rgb(35 112 205 / 0.06), transparent 60%);
+}
+
+html,
+body,
+#root {
+  height: 100%;
 }
 
 body {
   margin: 0;
-  background: var(--color-slate-950);
+  background: var(--canvas);
+  background-image: var(--glow);
+  background-attachment: fixed;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--accent) 35%, transparent);
+}
+
+/* Quiet scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+@keyframes fp-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fp-flash {
+  from {
+    background: color-mix(in oklab, var(--accent) 14%, transparent);
+  }
+  to {
+    background: transparent;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

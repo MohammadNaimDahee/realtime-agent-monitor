@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use fleetperch_adapters::Adapter;
-use fleetperch_core::store::{IngestOutcome, Store};
+use fleetperch_core::store::{EventFilter, IngestOutcome, Store};
 use fleetperch_core::{brand, now_ms, AttentionStatus, Batch, LiveMessage, Severity};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -97,11 +97,15 @@ pub fn router(state: Shared) -> Router {
         .route("/sessions", get(sessions))
         .route("/sessions/{id}", get(session))
         .route("/sessions/{id}/events", get(events))
+        .route("/sessions/{id}/summary", get(summary))
+        .route("/events/{id}", get(event))
         .route("/attention", get(attention))
         .route("/attention/dismiss-all", post(dismiss_all))
         .route("/attention/{id}/{action}", post(set_attention))
         .route("/search", get(search))
         .route("/usage", get(usage))
+        .route("/activity", get(activity))
+        .route("/events/recent", get(recent_events))
         .route("/agents", get(agents))
         .route("/hooks/{agent}", post(hook));
     Router::new()
@@ -204,6 +208,12 @@ async fn session(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult 
 struct EventsQuery {
     before: Option<i64>,
     limit: Option<i64>,
+    /// Only events at or after this time (epoch ms).
+    from: Option<i64>,
+    /// Only events at or before this time (epoch ms).
+    to: Option<i64>,
+    /// `1`: summaries and small flags only; load an event in full with `/api/events/{id}`.
+    light: Option<u8>,
 }
 
 async fn events(
@@ -212,7 +222,31 @@ async fn events(
     Query(q): Query<EventsQuery>,
 ) -> ApiResult {
     let limit = q.limit.unwrap_or(500).clamp(1, 5000);
-    Ok(Json(with_store(&st, move |s| s.events(&id, q.before, limit)).await?).into_response())
+    let rows = with_store(&st, move |s| {
+        s.events_filtered(&EventFilter {
+            session_id: &id,
+            before_seq: q.before,
+            from_ts: q.from,
+            to_ts: q.to,
+            limit,
+            light: q.light == Some(1),
+        })
+    })
+    .await?;
+    Ok(Json(rows).into_response())
+}
+
+async fn summary(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(with_store(&st, move |s| s.session_summary(&id)).await?).into_response())
+}
+
+async fn event(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    match with_store(&st, move |s| s.event(&id)).await? {
+        Some((event, result)) => {
+            Ok(Json(json!({ "event": event, "result": result })).into_response())
+        }
+        None => Ok(StatusCode::NOT_FOUND.into_response()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -278,6 +312,26 @@ struct UsageQuery {
 async fn usage(State(st): State<Shared>, Query(q): Query<UsageQuery>) -> ApiResult {
     let days = q.days.unwrap_or(30).clamp(1, 365);
     Ok(Json(with_store(&st, move |s| s.usage(days, now_ms())).await?).into_response())
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    /// Window length in hours (default 24, max 90 days).
+    hours: Option<i64>,
+    /// Bucket size in minutes (default 60).
+    bucket: Option<i64>,
+}
+
+async fn activity(State(st): State<Shared>, Query(q): Query<ActivityQuery>) -> ApiResult {
+    let hours = q.hours.unwrap_or(24).clamp(1, 24 * 90);
+    let bucket_ms = q.bucket.unwrap_or(60).clamp(1, 24 * 60) * 60_000;
+    let since = now_ms() - hours * 3_600_000;
+    Ok(Json(with_store(&st, move |s| s.activity(since, bucket_ms)).await?).into_response())
+}
+
+async fn recent_events(State(st): State<Shared>, Query(q): Query<Limit>) -> ApiResult {
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    Ok(Json(with_store(&st, move |s| s.recent_events(limit)).await?).into_response())
 }
 
 async fn agents(State(st): State<Shared>) -> Json<Value> {
