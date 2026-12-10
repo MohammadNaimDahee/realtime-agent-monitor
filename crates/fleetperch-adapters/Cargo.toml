@@ -1,0 +1,14 @@
+[package]
+name = "fleetperch-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "FleetPerch adapters: turn each AI coding agent's logs and hooks into normalized events."
+
+[dependencies]
+fleetperch-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+tracing.workspace = true
+dirs.workspace = true

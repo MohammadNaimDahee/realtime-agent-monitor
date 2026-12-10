@@ -1,0 +1,17 @@
+[package]
+name = "fleetperch-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core of FleetPerch: normalized agent event schema, SQLite store, redaction and attention rules."
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

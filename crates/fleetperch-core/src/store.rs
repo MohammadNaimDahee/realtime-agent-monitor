@@ -1,0 +1,670 @@
+//! SQLite persistence. Synchronous by design: the daemon owns one `Store` behind a mutex
+//! and calls it from `spawn_blocking`, so the async runtime never blocks on disk.
+
+use crate::redact;
+use crate::rules::RulesEngine;
+use crate::schema::*;
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
+use std::path::Path;
+
+/// Rules only raise attention for events this recent; importing history must not flood the inbox.
+pub const LIVE_WINDOW_MS: i64 = 30 * 60 * 1000;
+
+const MIGRATIONS: &[&str] = &[
+    // 1: initial schema
+    r#"
+    CREATE TABLE sessions (
+        id             TEXT PRIMARY KEY,
+        agent          TEXT NOT NULL,
+        agent_version  TEXT,
+        model          TEXT,
+        cwd            TEXT,
+        git_branch     TEXT,
+        title          TEXT,
+        source_path    TEXT,
+        status         TEXT NOT NULL DEFAULT 'working',
+        started_at     INTEGER NOT NULL,
+        last_event_at  INTEGER NOT NULL,
+        event_count    INTEGER NOT NULL DEFAULT 0,
+        tokens_in      INTEGER NOT NULL DEFAULT 0,
+        tokens_out     INTEGER NOT NULL DEFAULT 0,
+        cache_read     INTEGER NOT NULL DEFAULT 0,
+        cache_write    INTEGER NOT NULL DEFAULT 0,
+        context_tokens INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX sessions_last ON sessions(last_event_at DESC);
+
+    CREATE TABLE events (
+        seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+        id         TEXT NOT NULL UNIQUE,
+        session_id TEXT NOT NULL,
+        agent      TEXT NOT NULL,
+        parent_id  TEXT,
+        ts         INTEGER NOT NULL,
+        kind       TEXT NOT NULL,
+        summary    TEXT NOT NULL,
+        payload    TEXT NOT NULL,
+        severity   TEXT NOT NULL DEFAULT 'none'
+    );
+    CREATE INDEX events_session ON events(session_id, ts, seq);
+    CREATE INDEX events_kind_ts ON events(kind, ts);
+
+    CREATE VIRTUAL TABLE events_fts USING fts5(summary, body, tokenize = 'unicode61');
+
+    CREATE TABLE attention (
+        id           TEXT PRIMARY KEY,
+        session_id   TEXT NOT NULL,
+        event_id     TEXT NOT NULL,
+        agent        TEXT NOT NULL,
+        rule_id      TEXT NOT NULL,
+        severity     TEXT NOT NULL,
+        title        TEXT NOT NULL,
+        detail       TEXT NOT NULL,
+        ts           INTEGER NOT NULL,
+        status       TEXT NOT NULL DEFAULT 'open',
+        auto_resolve INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX attention_open ON attention(status, ts DESC);
+    CREATE INDEX attention_session ON attention(session_id, status);
+
+    CREATE TABLE tail_state (
+        path       TEXT PRIMARY KEY,
+        adapter    TEXT NOT NULL,
+        offset     INTEGER NOT NULL,
+        ctx        TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    "#,
+];
+
+/// Everything that changed because of one `ingest` call; the daemon broadcasts it.
+#[derive(Debug, Default)]
+pub struct IngestOutcome {
+    pub events: Vec<Event>,
+    pub sessions: Vec<Session>,
+    pub attention: Vec<Attention>,
+}
+
+impl IngestOutcome {
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.sessions.is_empty() && self.attention.is_empty()
+    }
+}
+
+pub struct Store {
+    conn: Connection,
+    rules: RulesEngine,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SearchHit {
+    pub event: Event,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UsageRow {
+    pub day: String,
+    pub agent: String,
+    pub model: String,
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let mut s = Self {
+            conn,
+            rules: RulesEngine::new(),
+        };
+        s.migrate()?;
+        Ok(s)
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        let version: i64 = self.conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(sql)
+                .with_context(|| format!("migration {}", i + 1))?;
+            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Persist a batch: redact, upsert sessions, insert new events (idempotent), run rules.
+    pub fn ingest(&mut self, mut batch: Batch, now: i64) -> Result<IngestOutcome> {
+        let mut out = IngestOutcome::default();
+        let mut touched: Vec<String> = Vec::new();
+        let tx = self.conn.transaction()?;
+
+        for p in &batch.sessions {
+            upsert_session(&tx, p, now)?;
+            touched.push(p.id.clone());
+        }
+
+        for ev in batch.events.iter_mut() {
+            ev.summary = redact::redact_str(&ev.summary);
+            redact::redact_value(&mut ev.payload);
+            ensure_session(&tx, &ev.session_id, &ev.agent, ev.ts)?;
+
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO events (id, session_id, agent, parent_id, ts, kind, summary, payload, severity)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    ev.id,
+                    ev.session_id,
+                    ev.agent,
+                    ev.parent_id,
+                    ev.ts,
+                    ev.kind.as_str(),
+                    ev.summary,
+                    ev.payload.to_string(),
+                    ev.severity.as_str()
+                ],
+            )?;
+            if inserted == 0 {
+                continue; // already seen: idempotent re-ingest
+            }
+            ev.seq = tx.last_insert_rowid();
+            apply_event_to_session(&tx, ev)?;
+            if ev.kind != EventKind::Usage {
+                tx.execute(
+                    "INSERT INTO events_fts (rowid, summary, body) VALUES (?1, ?2, ?3)",
+                    params![ev.seq, ev.summary, searchable_text(&ev.payload)],
+                )?;
+            }
+
+            // Fresh activity resolves "waiting"/"finished" items for this session.
+            if !matches!(ev.kind, EventKind::Usage | EventKind::Idle | EventKind::PermissionRequest) {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE attention SET status = 'resolved'
+                     WHERE session_id = ?1 AND status = 'open' AND auto_resolve = 1 AND ts <= ?2
+                     RETURNING id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve",
+                )?;
+                let resolved = stmt
+                    .query_map(params![ev.session_id, ev.ts], attention_from_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                out.attention.extend(resolved);
+            }
+
+            // Rules run on every new event (keeps loop state coherent) but only raise
+            // attention for live events.
+            let hits = self.rules.evaluate(ev);
+            if ev.ts >= now - LIVE_WINDOW_MS {
+                for (i, h) in hits.into_iter().enumerate() {
+                    if h.severity > ev.severity {
+                        ev.severity = h.severity;
+                        tx.execute(
+                            "UPDATE events SET severity = ?1 WHERE seq = ?2",
+                            params![ev.severity.as_str(), ev.seq],
+                        )?;
+                    }
+                    let a = Attention {
+                        id: format!("{}#{}:{}", ev.id, h.rule_id, i),
+                        session_id: ev.session_id.clone(),
+                        event_id: ev.id.clone(),
+                        agent: ev.agent.clone(),
+                        rule_id: h.rule_id.to_owned(),
+                        severity: h.severity,
+                        title: h.title,
+                        detail: redact::redact_str(&h.detail),
+                        ts: ev.ts,
+                        status: AttentionStatus::Open,
+                        auto_resolve: h.auto_resolve,
+                    };
+                    let n = tx.execute(
+                        "INSERT OR IGNORE INTO attention (id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'open', ?10)",
+                        params![a.id, a.session_id, a.event_id, a.agent, a.rule_id, a.severity.as_str(), a.title, a.detail, a.ts, a.auto_resolve],
+                    )?;
+                    if n == 1 {
+                        out.attention.push(a);
+                    }
+                }
+            }
+            touched.push(ev.session_id.clone());
+            out.events.push(ev.clone());
+        }
+        tx.commit()?;
+
+        touched.sort();
+        touched.dedup();
+        for id in touched {
+            if let Some(s) = self.session(&id)? {
+                out.sessions.push(s);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn sessions(&self, limit: i64) -> Result<Vec<Session>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{SESSION_SELECT} ORDER BY s.last_event_at DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([limit], session_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn session(&self, id: &str) -> Result<Option<Session>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("{SESSION_SELECT} WHERE s.id = ?1"))?;
+        Ok(stmt.query_row([id], session_from_row).optional()?)
+    }
+
+    /// Events of a session in order. `before_seq` pages backwards; returns ascending order.
+    pub fn events(&self, session_id: &str, before_seq: Option<i64>, limit: i64) -> Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, payload, severity FROM events
+             WHERE session_id = ?1 AND kind != 'usage' AND seq < ?2
+             ORDER BY ts DESC, seq DESC LIMIT ?3",
+        )?;
+        let mut v = stmt
+            .query_map(
+                params![session_id, before_seq.unwrap_or(i64::MAX), limit],
+                event_from_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        v.reverse();
+        Ok(v)
+    }
+
+    pub fn attention(&self, status: Option<AttentionStatus>, limit: i64) -> Result<Vec<Attention>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve
+             FROM attention WHERE (?1 IS NULL OR status = ?1) ORDER BY ts DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![status.map(|s| s.as_str()), limit], attention_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_attention_status(&self, id: &str, status: AttentionStatus) -> Result<Option<Attention>> {
+        let mut stmt = self.conn.prepare_cached(
+            "UPDATE attention SET status = ?2 WHERE id = ?1
+             RETURNING id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve",
+        )?;
+        Ok(stmt.query_row(params![id, status.as_str()], attention_from_row).optional()?)
+    }
+
+    /// Dismiss all open items (optionally for one session).
+    pub fn dismiss_all(&self, session_id: Option<&str>) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE attention SET status = 'dismissed' WHERE status = 'open' AND (?1 IS NULL OR session_id = ?1)",
+            params![session_id],
+        )?)
+    }
+
+    pub fn search(&self, query: &str, limit: i64) -> Result<Vec<SearchHit>> {
+        let fts_query = to_fts_query(query);
+        if fts_query.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT e.seq, e.id, e.session_id, e.agent, e.parent_id, e.ts, e.kind, e.summary, e.payload, e.severity,
+                    snippet(events_fts, -1, '«', '»', '…', 16)
+             FROM events_fts JOIN events e ON e.seq = events_fts.rowid
+             WHERE events_fts MATCH ?1 ORDER BY e.ts DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![fts_query, limit], |r| {
+            Ok(SearchHit {
+                event: event_from_row(r)?,
+                snippet: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Daily token usage per agent and model, newest first.
+    pub fn usage(&self, days: i64, now: i64) -> Result<Vec<UsageRow>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT date(e.ts / 1000, 'unixepoch', 'localtime') AS day, e.agent,
+                    COALESCE(json_extract(e.payload, '$.model'), s.model, 'unknown') AS model,
+                    SUM(COALESCE(json_extract(e.payload, '$.input'), 0)),
+                    SUM(COALESCE(json_extract(e.payload, '$.output'), 0)),
+                    SUM(COALESCE(json_extract(e.payload, '$.cache_read'), 0)),
+                    SUM(COALESCE(json_extract(e.payload, '$.cache_write'), 0))
+             FROM events e LEFT JOIN sessions s ON s.id = e.session_id
+             WHERE e.kind = 'usage' AND e.ts >= ?1
+             GROUP BY day, e.agent, model ORDER BY day DESC",
+        )?;
+        let since = now - days * 86_400_000;
+        let rows = stmt.query_map([since], |r| {
+            Ok(UsageRow {
+                day: r.get(0)?,
+                agent: r.get(1)?,
+                model: r.get(2)?,
+                input: r.get(3)?,
+                output: r.get(4)?,
+                cache_read: r.get(5)?,
+                cache_write: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- tailer state ----
+
+    pub fn tail_state(&self, path: &str) -> Result<Option<(u64, Value)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT offset, ctx FROM tail_state WHERE path = ?1")?;
+        let r = stmt
+            .query_row([path], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .optional()?;
+        Ok(r.map(|(o, c)| (o.max(0) as u64, serde_json::from_str(&c).unwrap_or(Value::Null))))
+    }
+
+    pub fn set_tail_state(&self, path: &str, adapter: &str, offset: u64, ctx: &Value, now: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO tail_state (path, adapter, offset, ctx, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path) DO UPDATE SET offset = excluded.offset, ctx = excluded.ctx, updated_at = excluded.updated_at",
+            params![path, adapter, offset as i64, ctx.to_string(), now],
+        )?;
+        Ok(())
+    }
+}
+
+const SESSION_SELECT: &str = "SELECT s.id, s.agent, s.agent_version, s.model, s.cwd, s.git_branch, s.title, s.source_path,
+        s.status, s.started_at, s.last_event_at, s.event_count, s.tokens_in, s.tokens_out, s.cache_read, s.cache_write,
+        s.context_tokens,
+        (SELECT COUNT(*) FROM attention a WHERE a.session_id = s.id AND a.status = 'open')
+    FROM sessions s";
+
+fn ensure_session(tx: &Connection, id: &str, agent: &str, ts: i64) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO sessions (id, agent, started_at, last_event_at) VALUES (?1, ?2, ?3, ?3)",
+        params![id, agent, ts],
+    )?;
+    Ok(())
+}
+
+fn upsert_session(tx: &Connection, p: &SessionPatch, now: i64) -> Result<()> {
+    let ts = p.ts.unwrap_or(now);
+    ensure_session(tx, &p.id, &p.agent, ts)?;
+    tx.execute(
+        "UPDATE sessions SET
+            agent_version = COALESCE(?2, agent_version),
+            model         = COALESCE(?3, model),
+            cwd           = COALESCE(?4, cwd),
+            git_branch    = COALESCE(?5, git_branch),
+            title         = COALESCE(title, ?6),
+            source_path   = COALESCE(?7, source_path),
+            started_at    = MIN(started_at, ?8)
+         WHERE id = ?1",
+        params![
+            p.id,
+            p.agent_version,
+            p.model,
+            p.cwd,
+            p.git_branch,
+            p.title.as_deref().map(|t| crate::truncate_chars(&redact::redact_str(t), 120)),
+            p.source_path,
+            ts
+        ],
+    )?;
+    if let Some(status) = p.status {
+        // Explicit status (hooks) applies only if it is not older than what we know.
+        tx.execute(
+            "UPDATE sessions SET status = ?2, last_event_at = MAX(last_event_at, ?3) WHERE id = ?1 AND last_event_at <= ?3",
+            params![p.id, status.as_str(), ts],
+        )?;
+    }
+    Ok(())
+}
+
+fn apply_event_to_session(tx: &Connection, ev: &Event) -> Result<()> {
+    if ev.kind == EventKind::Usage {
+        let u: Usage = serde_json::from_value(ev.payload.clone()).unwrap_or_default();
+        tx.execute(
+            "UPDATE sessions SET tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3,
+                cache_read = cache_read + ?4, cache_write = cache_write + ?5,
+                context_tokens = CASE WHEN ?6 > 0 AND ?7 >= last_event_at THEN ?6 ELSE context_tokens END
+             WHERE id = ?1",
+            params![ev.session_id, u.input, u.output, u.cache_read, u.cache_write, u.context, ev.ts],
+        )?;
+        return Ok(());
+    }
+    let status = ev.kind.implied_status().map(|s| s.as_str());
+    tx.execute(
+        "UPDATE sessions SET
+            event_count   = event_count + 1,
+            started_at    = MIN(started_at, ?2),
+            status        = CASE WHEN ?2 >= last_event_at AND ?3 IS NOT NULL THEN ?3 ELSE status END,
+            last_event_at = MAX(last_event_at, ?2)
+         WHERE id = ?1",
+        params![ev.session_id, ev.ts, status],
+    )?;
+    Ok(())
+}
+
+/// Flatten string leaves of the payload for full-text indexing (bounded).
+fn searchable_text(v: &Value) -> String {
+    fn walk(v: &Value, out: &mut String) {
+        if out.len() > 32_000 {
+            return;
+        }
+        match v {
+            Value::String(s) => {
+                out.push_str(s);
+                out.push('\n');
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut s = String::new();
+    walk(v, &mut s);
+    s
+}
+
+/// Turn free text into a safe FTS5 query: every term quoted, prefix-matched.
+fn to_fts_query(q: &str) -> String {
+    q.split_whitespace()
+        .map(|t| t.replace('"', ""))
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("\"{t}\"*"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
+    let kind: String = r.get(6)?;
+    let payload: String = r.get(8)?;
+    let severity: String = r.get(9)?;
+    Ok(Event {
+        seq: r.get(0)?,
+        id: r.get(1)?,
+        session_id: r.get(2)?,
+        agent: r.get(3)?,
+        parent_id: r.get(4)?,
+        ts: r.get(5)?,
+        kind: EventKind::parse(&kind).unwrap_or(EventKind::ToolCall),
+        summary: r.get(7)?,
+        payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+        severity: Severity::parse(&severity),
+    })
+}
+
+fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
+    let status: String = r.get(8)?;
+    Ok(Session {
+        id: r.get(0)?,
+        agent: r.get(1)?,
+        agent_version: r.get(2)?,
+        model: r.get(3)?,
+        cwd: r.get(4)?,
+        git_branch: r.get(5)?,
+        title: r.get(6)?,
+        source_path: r.get(7)?,
+        status: SessionStatus::parse(&status),
+        started_at: r.get(9)?,
+        last_event_at: r.get(10)?,
+        event_count: r.get(11)?,
+        tokens_in: r.get(12)?,
+        tokens_out: r.get(13)?,
+        cache_read: r.get(14)?,
+        cache_write: r.get(15)?,
+        context_tokens: r.get(16)?,
+        open_attention: r.get(17)?,
+    })
+}
+
+fn attention_from_row(r: &Row) -> rusqlite::Result<Attention> {
+    let severity: String = r.get(5)?;
+    let status: String = r.get(9)?;
+    Ok(Attention {
+        id: r.get(0)?,
+        session_id: r.get(1)?,
+        event_id: r.get(2)?,
+        agent: r.get(3)?,
+        rule_id: r.get(4)?,
+        severity: Severity::parse(&severity),
+        title: r.get(6)?,
+        detail: r.get(7)?,
+        ts: r.get(8)?,
+        status: AttentionStatus::parse(&status),
+        auto_resolve: r.get(10)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ev(id: &str, ts: i64, kind: EventKind, summary: &str, payload: Value) -> Event {
+        Event::new(id, "s1", "test", ts, kind, summary, payload)
+    }
+
+    #[test]
+    fn ingest_is_idempotent_and_updates_session() {
+        let mut st = Store::open_in_memory().unwrap();
+        let now = 1_000_000_000;
+        let mut p = SessionPatch::new("s1", "test");
+        p.model = Some("m".into());
+        p.title = Some("fix the bug".into());
+        let b = Batch {
+            sessions: vec![p],
+            events: vec![
+                ev("a", now, EventKind::Prompt, "fix the bug", json!({"text": "fix the bug"})),
+                ev("b", now + 1, EventKind::CommandExec, "cargo test", json!({"command": "cargo test"})),
+                ev("u", now + 2, EventKind::Usage, "", json!({"input": 10, "output": 5, "context": 100})),
+            ],
+        };
+        let o1 = st.ingest(b.clone(), now).unwrap();
+        assert_eq!(o1.events.len(), 3);
+        let o2 = st.ingest(b, now).unwrap();
+        assert!(o2.events.is_empty(), "re-ingest must be a no-op");
+
+        let s = st.session("s1").unwrap().unwrap();
+        assert_eq!(s.event_count, 2);
+        assert_eq!(s.tokens_in, 10);
+        assert_eq!(s.tokens_out, 5);
+        assert_eq!(s.context_tokens, 100);
+        assert_eq!(s.title.as_deref(), Some("fix the bug"));
+        assert_eq!(st.events("s1", None, 100).unwrap().len(), 2, "usage hidden from timeline");
+    }
+
+    #[test]
+    fn redacts_before_storing_and_searches() {
+        let mut st = Store::open_in_memory().unwrap();
+        let now = 1_000_000_000;
+        st.ingest(
+            Batch {
+                sessions: vec![],
+                events: vec![ev(
+                    "a",
+                    now,
+                    EventKind::CommandExec,
+                    "export OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123",
+                    json!({"command": "export OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123 && deploy"}),
+                )],
+            },
+            now,
+        )
+        .unwrap();
+        let e = &st.events("s1", None, 10).unwrap()[0];
+        assert!(!e.summary.contains("sk-abc"));
+        assert!(!e.payload.to_string().contains("sk-abc"));
+        assert_eq!(st.search("deploy", 10).unwrap().len(), 1);
+        assert!(st.search("sk-abcdefghij", 10).unwrap().is_empty());
+        assert!(st.search("\"unbalanced", 10).is_ok());
+    }
+
+    #[test]
+    fn attention_live_only_and_auto_resolves() {
+        let mut st = Store::open_in_memory().unwrap();
+        let now = 10_000_000_000;
+        // Old history: no attention.
+        st.ingest(
+            Batch {
+                sessions: vec![],
+                events: vec![ev("old", now - LIVE_WINDOW_MS - 1, EventKind::PermissionRequest, "Bash", json!({}))],
+            },
+            now,
+        )
+        .unwrap();
+        assert!(st.attention(Some(AttentionStatus::Open), 10).unwrap().is_empty());
+
+        let o = st
+            .ingest(
+                Batch {
+                    sessions: vec![],
+                    events: vec![ev("p", now, EventKind::PermissionRequest, "Bash: rm x", json!({}))],
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(o.attention.len(), 1);
+        assert_eq!(st.session("s1").unwrap().unwrap().status, SessionStatus::Waiting);
+
+        let o = st
+            .ingest(
+                Batch {
+                    sessions: vec![],
+                    events: vec![ev("r", now + 5, EventKind::ToolResult, "ok", json!({}))],
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(o.attention[0].status, AttentionStatus::Resolved);
+        assert_eq!(st.session("s1").unwrap().unwrap().status, SessionStatus::Working);
+    }
+
+    #[test]
+    fn risky_command_raises_critical() {
+        let mut st = Store::open_in_memory().unwrap();
+        let now = 1_000_000_000;
+        let o = st
+            .ingest(
+                Batch {
+                    sessions: vec![],
+                    events: vec![ev("x", now, EventKind::CommandExec, "rm -rf ~", json!({"command": "rm -rf ~"}))],
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(o.attention[0].severity, Severity::Critical);
+        assert_eq!(o.events[0].severity, Severity::Critical);
+    }
+}
