@@ -25,3 +25,4 @@ dirs.workspace = true
 rust-embed.workspace = true
 mime_guess.workspace = true
 getrandom.workspace = true
+axoupdater = { version = "0.10", default-features = false, features = ["github_releases", "blocking"] }

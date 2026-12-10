@@ -1,16 +1,38 @@
 ---
 title: "Getting started: install and first run"
-description: "Build FleetPerch from source, start the local dashboard on 127.0.0.1:7420, add optional Claude Code hooks with fleetperch init and remove them again."
+description: "Install FleetPerch with one command (or build it from source), start the local dashboard on 127.0.0.1:7420, add optional Claude Code hooks with fleetperch init and remove them again."
 howto: true
 llmsSection: Docs
 order: 2
 ---
 
-FleetPerch is a single local program: start it and it opens a dashboard at `http://127.0.0.1:7420` that shows your Claude Code and Codex CLI sessions in real time. Until the first release ships, you build it from source, which takes four commands.
+FleetPerch is a single local program: start it and it opens a dashboard at `http://127.0.0.1:7420` that shows your Claude Code and Codex CLI sessions in real time.
 
-:::note[Packages are coming with the first release]
-Planned install channels: `brew install fleetperch`, a `curl | sh` installer, winget/scoop and `cargo install fleetperch`. None of them is published yet.
-:::
+## Install with one command
+
+macOS and Linux:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/latest/download/fleetperch-installer.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/latest/download/fleetperch-installer.ps1 | iex"
+```
+
+Then start it in the background and open the dashboard:
+
+```sh
+fleetperch start -d
+```
+
+Later, `fleetperch update` installs the newest release and restarts it. Homebrew, winget and scoop are planned.
+
+## Or build from source
+
+To work on FleetPerch or run the newest code:
 
 ```sh
 git clone https://github.com/MohammadNaimDahee/realtime-agent-monitor.git
@@ -19,11 +41,11 @@ pnpm -C ui install && pnpm -C ui build      # build the dashboard (embedded into
 cargo run --release -p fleetperch -- start  # opens http://127.0.0.1:7420
 ```
 
-## What do I need?
+## What do I need to build from source?
 
 - **Rust** (stable toolchain)
 - **Node.js 22+** and **pnpm** (only to build the dashboard)
-- Desktop notifications use the system notifier on macOS (`osascript`) and Linux (`notify-send`). Windows packages (winget/scoop) are planned with the first release.
+- Desktop notifications use the system notifier on macOS (`osascript`) and Linux (`notify-send`).
 
 ## Step 1: Get the source
 
@@ -96,6 +118,9 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
 
 | Command | What it does |
 |---|---|
+| `fleetperch start -d` | Starts the monitor in the background, so you can close the terminal. Its log goes to `~/.fleetperch/daemon.log`. |
+| `fleetperch stop` / `fleetperch restart` | Stops or restarts the background monitor. `restart` keeps the port and options it was started with. |
+| `fleetperch update` | Installs the latest release and restarts the monitor (asks first; `--check` only looks). Installs from Homebrew, cargo or source are told the command that updates them. It contacts GitHub only when you run it. |
 | `fleetperch status` | Shows whether the monitor is running and which agents are detected. |
 | `fleetperch import --days 30` | Backfills agent history without starting the server. |
 | `fleetperch init` / `fleetperch uninstall` | Adds or removes the Claude Code hooks. |

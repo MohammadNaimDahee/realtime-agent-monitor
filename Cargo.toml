@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/fleetperch-core", "crates/fleetperch-adapters", "crates/fleetperch"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/MohammadNaimDahee/realtime-agent-monitor"
@@ -34,3 +34,7 @@ fleetperch-adapters = { path = "crates/fleetperch-adapters" }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The profile that 'dist' builds release artifacts with (same settings as release)
+[profile.dist]
+inherits = "release"

@@ -40,6 +40,8 @@ pub struct AppState {
     /// How far back to catch up when an agent is switched back on.
     pub import_days: u64,
     last_notified: Mutex<HashMap<String, i64>>,
+    /// Signalled by `POST /api/shutdown` (`fleetperch stop`).
+    pub shutdown: tokio::sync::Notify,
 }
 
 pub type Shared = Arc<AppState>;
@@ -76,6 +78,7 @@ impl AppState {
             approval_prefs: RwLock::new(approval_prefs),
             adapters: fleetperch_adapters::all(),
             last_notified: Mutex::new(HashMap::new()),
+            shutdown: tokio::sync::Notify::new(),
         }
     }
 
@@ -190,6 +193,7 @@ impl AppState {
 pub fn router(state: Shared) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/shutdown", post(shutdown))
         .route("/sessions", get(sessions))
         .route("/sessions/{id}", get(session))
         .route("/sessions/{id}/events", get(events))
@@ -286,6 +290,12 @@ async fn with_store<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     let store = st.store.clone();
     Ok(tokio::task::spawn_blocking(move || f(&mut lock(&store))).await??)
+}
+
+/// Used by `fleetperch stop` / `restart` / `update`. Token-protected like every POST.
+async fn shutdown(State(st): State<Shared>) -> StatusCode {
+    st.shutdown.notify_one();
+    StatusCode::ACCEPTED
 }
 
 async fn health(State(st): State<Shared>) -> Json<Value> {

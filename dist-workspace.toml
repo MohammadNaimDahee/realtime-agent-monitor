@@ -1,0 +1,47 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist' (cargo-dist): https://axodotdev.github.io/cargo-dist/book/
+# After editing this file, run `dist generate` to refresh .github/workflows/v-release.yml.
+# Never hand-edit v-release.yml: dist overwrites it.
+[dist]
+# The dist version that generated release.yml (CI installs exactly this version)
+cargo-dist-version = "0.34.0"
+# CI backends to generate release workflows for
+ci = "github"
+# Only tags starting with "v" (e.g. v0.1.0) trigger a release
+tag-namespace = "v"
+# On pull requests, only run `dist plan` (builds and publishes nothing)
+pr-run-mode = "plan"
+# Installers to build. Homebrew is off until the tap exists (see below and RELEASING.md).
+installers = ["shell", "powershell"]
+# Target platforms to build for
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
+# Per-archive checksum files (plus the combined sha256.sum)
+checksum = "sha256"
+# Install into ~/.cargo/bin (or $CARGO_HOME/bin), matching `cargo install`
+install-path = "CARGO_HOME"
+# The shell/powershell installers write an install receipt by default
+# ($XDG_CONFIG_HOME or ~/.config/fleetperch/fleetperch-receipt.json on macOS and
+# Linux, %LOCALAPPDATA%\fleetperch\ on Windows), which axoupdater inside
+# `fleetperch update` reads. No receipt is written if the user installs with
+# FLEETPERCH_DISABLE_UPDATE=1 or FLEETPERCH_UNMANAGED_INSTALL set.
+# false = do NOT ship dist's separate `fleetperch-update` binary (ours is built in).
+install-updater = false
+# Build the React dashboard (ui/dist, embedded via rust-embed) before every
+# `dist build`. Path is relative to .github/workflows/.
+github-build-setup = "../build-setup.yml"
+
+# --- Homebrew (disabled) ---------------------------------------------------
+# To enable, once MohammadNaimDahee/homebrew-tap exists and the repo secret
+# HOMEBREW_TAP_TOKEN (fine-grained PAT, contents:write on the tap only) is set:
+#   installers = ["shell", "powershell", "homebrew"]
+#   tap = "MohammadNaimDahee/homebrew-tap"
+#   publish-jobs = ["homebrew"]
+# then run `dist generate` and commit the updated v-release.yml.

@@ -17,7 +17,7 @@ export const GET: APIRoute = async ({ site }) => {
     `${NAME} runs on each user's own machine (a single Rust binary with a local dashboard at http://127.0.0.1:7420). ` +
       'It reads AI coding agents\' local session files and optional hooks, redacts secrets before storage, ' +
       'and flags what needs the human: approvals, finished turns, errors, risky commands, secret-file reads and loops. ' +
-      'Status: early development (v0.1). Claude Code and Codex CLI work; OpenCode and GitHub Copilot CLI are planned for v1; ' +
+      'Status: early development (v0.2). Claude Code and Codex CLI work; OpenCode and GitHub Copilot CLI are planned for v1; ' +
       'Gemini CLI, Cursor, Aider and OpenTelemetry agents are planned. No telemetry. MIT license.',
     '',
     `Each page below is also available as Markdown. The full text of all docs is at ${abs('/llms-full.txt')}.`,
@@ -35,7 +35,7 @@ export const GET: APIRoute = async ({ site }) => {
   lines.push(
     '## Install',
     '',
-    `- [Getting started](${abs('/docs/getting-started.md')}): build from source today; packages (Homebrew, curl | sh, winget/scoop, cargo install) are coming with the first release.`,
+    `- [Getting started](${abs('/docs/getting-started.md')}): install with one command (curl | sh on macOS and Linux, PowerShell on Windows) or build from source; \`fleetperch update\` installs newer releases.`,
     '',
     '## Optional',
     '',

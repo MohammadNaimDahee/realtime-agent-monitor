@@ -24,13 +24,13 @@ Yes. It is free and open source under the MIT license. The code is on [GitHub](h
 
 ### Is FleetPerch ready to use?
 
-It is in early development (v0.1). Claude Code and Codex CLI work end to end: live timeline, attention inbox, search and token usage. There are no packaged releases yet, so you run it [from source](/docs/getting-started/).
+It is in early development (v0.2). Claude Code and Codex CLI work end to end: live timeline, attention inbox, approvals, search and token usage. Prebuilt releases exist for macOS, Linux and Windows; see [Getting started](/docs/getting-started/).
 
 ## Setup
 
 ### How do I install FleetPerch?
 
-Today, build it from source with Rust and pnpm; see [Getting started](/docs/getting-started/). Packages are coming with the first release: Homebrew, a `curl | sh` installer, winget/scoop and `cargo install fleetperch`.
+With one command: a `curl | sh` installer on macOS and Linux, or a PowerShell one-liner on Windows; see [Getting started](/docs/getting-started/). `fleetperch update` installs newer releases. Homebrew, winget and scoop are planned.
 
 ### Does FleetPerch need an account or an API key?
 

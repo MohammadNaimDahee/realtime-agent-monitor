@@ -19,7 +19,7 @@ FleetPerch watches every AI coding agent on your machine and shows, as it happen
 
 Everything stays on your machine. FleetPerch runs a small local daemon bound to `127.0.0.1`, stores data in SQLite under `~/.fleetperch`, **redacts secrets before anything is stored**, and sends no telemetry.
 
-> **Status: early development (v0.1).** Claude Code and Codex CLI work end to end: a live timeline, an attention inbox, search and token usage. OpenCode and GitHub Copilot CLI are next. Watch or star the repo to follow along.
+> **Status: early development (v0.2).** Claude Code and Codex CLI work end to end: a live timeline, an attention inbox, search and token usage. OpenCode and GitHub Copilot CLI are next. Watch or star the repo to follow along.
 
 ## Screenshots
 
@@ -66,7 +66,27 @@ agents ─► adapters (hooks │ log tailers │ plugins │ OTLP) ─► norma
 
 ## Install
 
-Coming with the first release: `brew install fleetperch`, a `curl | sh` installer, winget/scoop, and `cargo install fleetperch`.
+macOS and Linux:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/latest/download/fleetperch-installer.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/latest/download/fleetperch-installer.ps1 | iex"
+```
+
+Then:
+
+```sh
+fleetperch start -d   # runs in the background: http://127.0.0.1:7420
+fleetperch init       # optional: Claude Code hooks (instant alerts, dashboard approvals)
+fleetperch update     # later: install the newest release
+```
+
+Prebuilt for macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and Windows (x86_64). Homebrew, winget and scoop are planned.
 
 ## Try it from source
 
@@ -86,7 +106,16 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
   cargo run --release -p fleetperch -- start --data-dir /tmp/fp-demo/data --port 7498
 ```
 
-Other commands: `fleetperch status`, `fleetperch import --days 30` (backfill history), `fleetperch uninstall` (removes the hooks).
+Other commands:
+
+| Command | What it does |
+|---|---|
+| `fleetperch start -d` | Run in the background (log: `~/.fleetperch/daemon.log`) |
+| `fleetperch stop` / `restart` | Stop or restart the background monitor |
+| `fleetperch update` | Install the latest release and restart (asks first; `--check` only looks) |
+| `fleetperch status` | Is it running, which agents are detected |
+| `fleetperch import --days 30` | Backfill history |
+| `fleetperch uninstall` | Remove the hooks |
 
 ## Develop
 

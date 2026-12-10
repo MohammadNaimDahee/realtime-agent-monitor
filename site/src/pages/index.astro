@@ -92,7 +92,7 @@ const faq = [
   },
   {
     q: 'How do I install it?',
-    a: 'Packages (Homebrew, a curl | sh installer, winget/scoop, cargo install) are coming with the first release. Today you build it from source with Rust and pnpm.',
+    a: 'With one command: a curl | sh installer on macOS and Linux, or a PowerShell one-liner on Windows. fleetperch update keeps it current. Homebrew, winget and scoop are planned.',
   },
   {
     q: 'Is it free?',
@@ -139,9 +139,13 @@ const shots = [
   { img: settings, alt: 'FleetPerch monitoring settings for agents, subagents, projects, models and muted sessions', title: 'Settings', body: 'Choose which agents, subagents, projects, models and sessions are monitored.' },
 ];
 
+const installSh = `curl --proto '=https' --tlsv1.2 -LsSf ${REPO_URL}/releases/latest/download/${BIN}-installer.sh | sh
+${BIN} start -d   # runs in the background: http://127.0.0.1:${DEFAULT_PORT}
+${BIN} init       # optional: Claude Code hooks (instant alerts, dashboard approvals)`;
+const installPs = `powershell -ExecutionPolicy Bypass -c "irm ${REPO_URL}/releases/latest/download/${BIN}-installer.ps1 | iex"`;
 const fromSource = `pnpm -C ui install && pnpm -C ui build    # build the dashboard (embedded into the binary)
 cargo run --release -p ${BIN} -- start  # opens http://127.0.0.1:${DEFAULT_PORT}
-cargo run --release -p ${BIN} -- init   # optional: Claude Code hooks for approval/finish alerts`;
+cargo run --release -p ${BIN} -- init   # optional: Claude Code hooks`;
 const demo = `python3 scripts/demo/generate.py /tmp/fp-demo
 CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
   cargo run --release -p ${BIN} -- start --data-dir /tmp/fp-demo/data --port 7498`;
@@ -167,7 +171,7 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
 
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
-      <p class="status"><span class="dot" aria-hidden="true"></span>Early development (v0.1): Claude Code and Codex CLI work today</p>
+      <p class="status"><span class="dot" aria-hidden="true"></span>Early development (v0.2): Claude Code and Codex CLI work today</p>
       <h1 id="hero-title"><span class="brand">FleetPerch:</span> open-source, local-first real-time monitor and dashboard for AI coding agents: <span class="a-claude">Claude Code</span>, <span class="a-codex">Codex</span>, <span class="a-opencode">OpenCode</span>, <span class="a-copilot">GitHub Copilot</span>.</h1>
       <p class="lede">
         See what every agent on your machine was asked, what it answered, the commands it runs and the files it edits, as it happens.
@@ -257,17 +261,18 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \\
 
     <section id="install" class="wrap section" aria-labelledby="install-title">
       <h2 id="install-title">Install</h2>
-      <p class="sub">
-        Packages are <strong>coming with the first release</strong>: <code>brew install fleetperch</code>, a <code>curl | sh</code> installer,
-        winget/scoop, and <code>cargo install fleetperch</code>. Until then, try it from source.
-      </p>
-      <h3>Try it from source</h3>
+      <p class="sub">One command, prebuilt for macOS, Linux and Windows. Later, <code>fleetperch update</code> installs the newest release.</p>
+      <h3>macOS and Linux</h3>
+      <div class="code"><pre><code>{installSh}</code></pre><button type="button" class="copy" data-copy={installSh} hidden>Copy</button></div>
+      <h3>Windows (PowerShell)</h3>
+      <div class="code"><pre><code>{installPs}</code></pre><button type="button" class="copy" data-copy={installPs} hidden>Copy</button></div>
+      <h3>Or build from source</h3>
       <p>Requirements: Rust (stable), Node 22+ and pnpm. Run these in a clone of the <a href={REPO_URL}>repository</a>.</p>
       <div class="code"><pre><code>{fromSource}</code></pre><button type="button" class="copy" data-copy={fromSource} hidden>Copy</button></div>
       <h3>Try it with demo data</h3>
       <p>No sessions of your own yet? Generate fictional demo logs:</p>
       <div class="code"><pre><code>{demo}</code></pre><button type="button" class="copy" data-copy={demo} hidden>Copy</button></div>
-      <p>Other commands: <code>fleetperch status</code>, <code>fleetperch import --days 30</code> (backfill history), <code>fleetperch uninstall</code> (removes the hooks). See <a href={withBase('/docs/getting-started/')}>Getting started</a>.</p>
+      <p>Other commands: <code>fleetperch stop</code>, <code>restart</code>, <code>update</code>, <code>status</code>, <code>import --days 30</code> (backfill history), <code>uninstall</code> (removes the hooks). See <a href={withBase('/docs/getting-started/')}>Getting started</a>.</p>
     </section>
 
     <section id="faq" class="wrap section" aria-labelledby="faq-title">

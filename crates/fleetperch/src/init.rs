@@ -171,7 +171,7 @@ fn chrono_stamp() -> String {
         .unwrap_or_default()
 }
 
-fn confirm(question: &str) -> bool {
+pub fn confirm(question: &str) -> bool {
     print!("{question} [y/N] ");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
@@ -193,8 +193,9 @@ pub fn install(yes: bool) -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };
+    let command = hook_command()?;
     let before = read_json(&path)?;
-    let after = add_claude_hooks(before.clone(), &hook_command()?);
+    let after = add_claude_hooks(before.clone(), &command);
     if before == after {
         println!("Claude Code hooks are already installed.");
         return Ok(());
@@ -216,7 +217,7 @@ pub fn install(yes: bool) -> Result<()> {
     println!(
         "{}\n",
         serde_json::to_string_pretty(
-            &json!({ "hooks": [{ "type": "command", "command": hook_command()?, "timeout": 5 }] })
+            &json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] })
         )?
     );
     println!(
@@ -227,9 +228,7 @@ pub fn install(yes: bool) -> Result<()> {
     );
     println!(
         "{}\n",
-        serde_json::to_string_pretty(
-            &json!({ PERMISSION_EVENT: [permission_entry(&hook_command()?)] })
-        )?
+        serde_json::to_string_pretty(&json!({ PERMISSION_EVENT: [permission_entry(&command)] }))?
     );
     if !yes && !confirm("Apply this change?") {
         println!("No changes made.");
@@ -237,6 +236,42 @@ pub fn install(yes: bool) -> Result<()> {
     }
     write_atomic(&path, &after)?;
     println!("Done. Undo any time with `{} uninstall`.", brand::BIN);
+    Ok(())
+}
+
+/// After an update: if the user installed our hooks and this version would write them
+/// differently, say so. Never changes anything (that stays `init`, with consent).
+pub fn check() -> Result<()> {
+    let Some(path) = claude_settings_path() else {
+        return Ok(());
+    };
+    let Ok(before) = read_json(&path) else {
+        return Ok(());
+    };
+    let ours = before
+        .get("hooks")
+        .and_then(Value::as_object)
+        .is_some_and(|h| {
+            h.values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .any(is_ours)
+        });
+    if !ours {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context("locating the fleetperch binary")?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let command = format!("\"{}\" hook claude-code", exe.display());
+    if add_claude_hooks(before.clone(), &command) != before {
+        println!(
+            "This version changes {}'s Claude Code hooks. Run `{} init` to review and apply the change.",
+            brand::NAME,
+            brand::BIN
+        );
+    } else {
+        println!("Claude Code hooks are up to date.");
+    }
     Ok(())
 }
 

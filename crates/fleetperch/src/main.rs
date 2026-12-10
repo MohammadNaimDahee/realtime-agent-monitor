@@ -1,6 +1,7 @@
 //! FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents.
 
 mod approvals;
+mod daemon;
 mod desktop_notify;
 mod hook;
 mod init;
@@ -8,6 +9,7 @@ mod paths;
 mod server;
 mod tailer;
 mod ui;
+mod update;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -44,6 +46,22 @@ enum Command {
         /// Disable desktop notifications.
         #[arg(long)]
         no_notify: bool,
+        /// Run in the background, independent of this terminal.
+        #[arg(long, short = 'd')]
+        detach: bool,
+    },
+    /// Stop the monitor running in the background.
+    Stop,
+    /// Restart the monitor (for example after building a new version).
+    Restart,
+    /// Update to the latest release and restart the monitor.
+    Update {
+        /// Only check whether a newer version exists.
+        #[arg(long)]
+        check: bool,
+        /// Install without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// Import agent history from the last N days without starting the server.
     Import {
@@ -55,6 +73,9 @@ enum Command {
         /// Apply without asking.
         #[arg(long)]
         yes: bool,
+        /// Only report whether the installed hooks are current.
+        #[arg(long)]
+        check: bool,
     },
     /// Remove FleetPerch's agent hooks.
     Uninstall {
@@ -86,9 +107,36 @@ fn main() -> Result<()> {
     match cli.cmd {
         Command::Start {
             port,
+            import_days,
+            no_notify,
+            detach: true,
+            ..
+        } => {
+            let dir = paths::data_dir(cli.data_dir.as_ref())?;
+            if let Some(i) = daemon::running(&dir) {
+                println!(
+                    "{} is already running: http://127.0.0.1:{} (pid {})",
+                    brand::NAME,
+                    i.port,
+                    i.pid
+                );
+                return Ok(());
+            }
+            let exe = std::env::current_exe()?;
+            let args = daemon::StartArgs {
+                port,
+                import_days,
+                no_notify,
+            };
+            daemon::print_started(&daemon::spawn(&exe, cli.data_dir.as_ref(), &args)?);
+            Ok(())
+        }
+        Command::Start {
+            port,
             no_open,
             import_days,
             no_notify,
+            detach: false,
         } => tokio::runtime::Runtime::new()?.block_on(start(
             cli.data_dir,
             port,
@@ -97,7 +145,28 @@ fn main() -> Result<()> {
             !no_notify,
         )),
         Command::Import { days } => import(cli.data_dir, days),
-        Command::Init { yes } => init::install(yes),
+        Command::Init { check: true, .. } => init::check(),
+        Command::Init { yes, .. } => init::install(yes),
+        Command::Stop => {
+            let dir = paths::data_dir(cli.data_dir.as_ref())?;
+            match daemon::stop(&dir)? {
+                Some(_) => println!("{} stopped.", brand::NAME),
+                None => println!("{} is not running.", brand::NAME),
+            }
+            Ok(())
+        }
+        Command::Restart => {
+            let dir = paths::data_dir(cli.data_dir.as_ref())?;
+            let args = daemon::stop(&dir)?.unwrap_or(daemon::StartArgs {
+                port: brand::DEFAULT_PORT,
+                import_days: 3,
+                no_notify: false,
+            });
+            let exe = std::env::current_exe()?;
+            daemon::print_started(&daemon::spawn(&exe, cli.data_dir.as_ref(), &args)?);
+            Ok(())
+        }
+        Command::Update { check, yes } => update::run(cli.data_dir.as_ref(), check, yes),
         Command::Uninstall { yes } => init::uninstall(yes),
         Command::Status => status(cli.data_dir),
         Command::Hook { .. } => unreachable!(),
@@ -211,6 +280,8 @@ async fn start(
             port,
             pid: std::process::id(),
             version: env!("CARGO_PKG_VERSION").into(),
+            import_days: Some(import_days),
+            no_notify: !notify_enabled,
         },
     )?;
 
@@ -221,12 +292,21 @@ async fn start(
     if open {
         open_browser(&url);
     }
+    let stop_requested = state.clone();
     axum::serve(listener, server::router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate() => {}
+                _ = stop_requested.shutdown.notified() => {}
+            }
         })
         .await?;
-    let _ = std::fs::remove_file(dir.join("daemon.json"));
+    // Only remove daemon.json if it is still ours (a newer instance may have replaced it).
+    if paths::read_daemon_info(&dir).is_some_and(|i| i.pid == std::process::id()) {
+        let _ = std::fs::remove_file(dir.join("daemon.json"));
+    }
+    println!("{} stopped.", brand::NAME);
     Ok(())
 }
 
@@ -321,6 +401,21 @@ async fn process(state: &server::Shared, path: PathBuf) {
         Ok(Err(e)) => tracing::warn!("tail error: {e:#}"),
         Err(e) => tracing::warn!("tail task failed: {e}"),
     }
+}
+
+#[cfg(unix)]
+async fn terminate() {
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut s) => {
+            s.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
+}
+
+#[cfg(not(unix))]
+async fn terminate() {
+    std::future::pending::<()>().await
 }
 
 fn open_browser(url: &str) {

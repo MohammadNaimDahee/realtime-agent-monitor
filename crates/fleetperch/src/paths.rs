@@ -54,6 +54,11 @@ pub struct DaemonInfo {
     pub port: u16,
     pub pid: u32,
     pub version: String,
+    /// How it was started, so `restart` and `update` can start it the same way.
+    #[serde(default)]
+    pub import_days: Option<u64>,
+    #[serde(default)]
+    pub no_notify: bool,
 }
 
 pub fn write_daemon_info(dir: &std::path::Path, info: &DaemonInfo) -> Result<()> {
