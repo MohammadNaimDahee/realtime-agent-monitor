@@ -4,7 +4,8 @@ import { ArrowUpRight, BellOff, Check, RotateCcw, X } from "lucide-react";
 import { api, keys } from "../api";
 import type { Attention, Severity } from "../types";
 import { absTime, relTime, sessionTitle, SEVERITY_RANK, SEVERITY_STYLE } from "../format";
-import { useHotkeys, useNow } from "../hooks";
+import { eventHref, useHotkeys, useNow } from "../hooks";
+import { AlertExpand, ExpandChevron, useExpanded } from "../components/AlertItem";
 import { AgentMark, Button, Card, cx, Empty, Kbd, Segmented, SeverityBadge, SeverityIcon, Skeleton } from "../components/ui";
 
 type SevFilter = "all" | Severity;
@@ -46,11 +47,13 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
   });
   const dismissAll = useMutation({ mutationFn: api.dismissAll, onSuccess: () => qc.invalidateQueries() });
 
+  const expanded = useExpanded();
   const cur = sorted[cursor];
   useHotkeys({
     j: () => setCursor((c) => Math.min(sorted.length - 1, c + 1)),
     k: () => setCursor((c) => Math.max(0, c - 1)),
-    Enter: () => cur && onOpen(cur.session_id),
+    Enter: () => cur && expanded.toggle(cur.id),
+    g: () => cur && (location.hash = eventHref(cur.session_id, cur.event_id)),
     o: () => cur && onOpen(cur.session_id),
     e: () => cur && cur.status === "open" && act.mutate({ id: cur.id, action: "dismiss" }),
     r: () => cur && cur.status === "open" && act.mutate({ id: cur.id, action: "resolve" }),
@@ -81,7 +84,7 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
           <Segmented label="Severity" value={sev} onChange={setSev} options={sevOptions} />
           <span className="ml-auto hidden items-center gap-1.5 text-[11px] text-fg-3 md:inline-flex">
             <Kbd>j</Kbd>
-            <Kbd>k</Kbd> move <Kbd>↵</Kbd> open <Kbd>r</Kbd> resolve <Kbd>e</Kbd> dismiss
+            <Kbd>k</Kbd> move <Kbd>↵</Kbd> details <Kbd>g</Kbd> go to step <Kbd>o</Kbd> session <Kbd>r</Kbd> resolve <Kbd>e</Kbd> dismiss
           </span>
         </div>
 
@@ -106,13 +109,15 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
                 <li key={a.id} className={cx("group relative flex items-start gap-3 px-4 py-3 transition-colors", on ? "bg-hover" : "hover:bg-hover/60", a.status !== "open" && "opacity-60")} onMouseEnter={() => setCursor(i)}>
                   <span className={cx("absolute inset-y-0 left-0 w-[3px]", SEVERITY_STYLE[a.severity].bar)} />
                   <SeverityIcon severity={a.severity} className="mt-0.5 size-4" />
-                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onOpen(a.session_id)}>
+                  <div className="min-w-0 flex-1">
+                  <button type="button" className="w-full text-left" aria-expanded={expanded.isOpen(a.id)} onClick={() => expanded.toggle(a.id)}>
                     <span className="flex flex-wrap items-center gap-2">
+                      <ExpandChevron open={expanded.isOpen(a.id)} className="-ml-0.5" />
                       <span className="text-[13px] font-medium text-fg">{a.title}</span>
                       <SeverityBadge severity={a.severity} />
                       {a.status !== "open" && <span className="text-[10px] uppercase tracking-wider text-fg-3">{a.status}</span>}
                     </span>
-                    {a.detail && <span className="mt-1 block truncate rounded-md bg-sunken px-2 py-1 font-mono text-[11px] text-fg-2 ring-1 ring-line">{a.detail}</span>}
+                    {a.detail && !expanded.isOpen(a.id) && <span className="mt-1 block truncate rounded-md bg-sunken px-2 py-1 font-mono text-[11px] text-fg-2 ring-1 ring-line">{a.detail}</span>}
                     <span className="mt-1.5 flex items-center gap-2 text-[11px] text-fg-3">
                       <AgentMark agent={a.agent} size="xs" />
                       <span className="truncate">{s ? sessionTitle(s) : a.session_id.slice(0, 8)}</span>
@@ -122,6 +127,8 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
                       <span className="font-mono">{a.rule_id}</span>
                     </span>
                   </button>
+                  {expanded.isOpen(a.id) && <AlertExpand a={a} onAct={(action) => act.mutate({ id: a.id, action })} />}
+                  </div>
                   <div className={cx("flex shrink-0 items-center gap-0.5 transition-opacity", on ? "opacity-100" : "opacity-0 group-hover:opacity-100")}>
                     <IconAction label="Open session" onClick={() => onOpen(a.session_id)}>
                       <ArrowUpRight className="size-4" />

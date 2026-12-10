@@ -7,7 +7,7 @@
 //! Record shapes observed 2026-12-10 (Claude Code 2.x). Formats drift: unknown records are ignored.
 
 use crate::util::{cap, flatten_text, i, one_line, own_words, s, strip_injected};
-use crate::Adapter;
+use crate::{Adapter, SessionTools};
 use fleetperch_core::{parse_ts, Batch, Event, EventKind, SessionPatch, SessionStatus, Usage};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -57,6 +57,25 @@ impl Adapter for ClaudeCode {
         agent_names(&project.join(".claude").join("agents"))
     }
 
+    fn session_tools(&self, source: &Path) -> Option<SessionTools> {
+        let main = available_tools(source, true)?;
+        // Subagent runs: <project>/<session>/subagents/agent-<run>.jsonl.
+        let mut runs = std::collections::BTreeMap::new();
+        if let Ok(rd) = std::fs::read_dir(source.with_extension("").join("subagents")) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "jsonl") {
+                    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                    let run = stem.strip_prefix("agent-").unwrap_or(stem).to_owned();
+                    if let Some(t) = available_tools(&p, false) {
+                        runs.insert(run, t);
+                    }
+                }
+            }
+        }
+        Some(SessionTools { main, runs })
+    }
+
     fn parse_line(&self, path: &Path, line: &str, ctx: &mut Value) -> Batch {
         let Ok(rec) = serde_json::from_str::<Value>(line) else {
             return Batch::default();
@@ -67,6 +86,66 @@ impl Adapter for ClaudeCode {
     fn handle_hook(&self, payload: &Value, now: i64) -> Batch {
         parse_hook(payload, now)
     }
+}
+
+/// Tools available in one transcript: the latest `prompt_snapshot` (tools loaded up front) plus
+/// the net of `deferred_tools_delta` records (tools loaded on demand, e.g. MCP). Only tool names
+/// are read. `main_only` skips sidechain records (a session file's own subagent lines).
+/// `None` when the transcript records neither (older Claude Code versions).
+fn available_tools(path: &Path, main_only: bool) -> Option<Vec<String>> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    let mut loaded: Option<Vec<String>> = None;
+    let mut deferred = std::collections::BTreeSet::new();
+    let mut seen = false;
+    for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+        // Cheap pre-filter: these records are rare; skip parsing everything else.
+        if !line.contains("prompt_snapshot") && !line.contains("deferred_tools_delta") {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if main_only && rec.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(a) = rec.get("attachment") else {
+            continue;
+        };
+        let names = |key: &str| -> Vec<String> {
+            a.get(key)
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|x| x.as_str().or_else(|| s(x, "name")))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        match s(a, "type") {
+            Some("prompt_snapshot") if a.get("tools").is_some_and(Value::is_array) => {
+                loaded = Some(names("tools"));
+                seen = true;
+            }
+            Some("deferred_tools_delta") => {
+                deferred.extend(names("addedNames"));
+                for n in names("removedNames") {
+                    deferred.remove(&n);
+                }
+                seen = true;
+            }
+            _ => {}
+        }
+    }
+    if !seen {
+        return None;
+    }
+    let mut all: Vec<String> = loaded.unwrap_or_default();
+    all.extend(deferred);
+    all.sort();
+    all.dedup();
+    Some(all)
 }
 
 /// Names of the subagents defined in a Claude Code agents folder: one `<name>.md` per agent,
@@ -713,5 +792,30 @@ mod tests {
         let b = a.parse_line(&main, &line("s1", "u2", "hi"), &mut ctx2);
         assert!(b.events.iter().all(|e| e.payload.get("subagent").is_none()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn available_tools_combines_snapshot_and_deferred_and_skips_sidechain() {
+        let dir = std::env::temp_dir().join(format!("fp-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("s.jsonl");
+        let lines = [
+            r#"{"type":"attachment","attachment":{"type":"prompt_snapshot","tools":[{"name":"Read","schema":{}},{"name":"Bash","schema":{}}]}}"#,
+            r#"{"type":"attachment","attachment":{"type":"deferred_tools_delta","addedNames":["mcp__docs__search","WebSearch"],"removedNames":[]}}"#,
+            r#"{"type":"attachment","attachment":{"type":"deferred_tools_delta","addedNames":[],"removedNames":["WebSearch"]}}"#,
+            r#"{"type":"attachment","isSidechain":true,"attachment":{"type":"deferred_tools_delta","addedNames":["SideOnly"]}}"#,
+            "not json",
+        ];
+        std::fs::write(&f, lines.join("\n")).unwrap();
+        assert_eq!(
+            available_tools(&f, true).unwrap(),
+            ["Bash", "Read", "mcp__docs__search"]
+        );
+        assert!(available_tools(&f, false)
+            .unwrap()
+            .contains(&"SideOnly".to_owned()));
+        std::fs::write(&f, "{}\n").unwrap();
+        assert_eq!(available_tools(&f, true), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

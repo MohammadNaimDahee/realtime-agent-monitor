@@ -547,6 +547,28 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // ---- plain settings (JSON values in the settings table) ----
+
+    /// A setting stored with [`Store::set_setting`]; `None` when unset or unreadable.
+    pub fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let v: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(v.and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
+    pub fn set_setting<T: serde::Serialize>(&mut self, key: &str, value: &T) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, serde_json::to_string(value)?],
+        )?;
+        Ok(())
+    }
+
     // ---- monitoring scope ----
 
     fn load_scope(&self) -> Result<Scope> {
@@ -1387,5 +1409,18 @@ mod tests {
             .unwrap();
         assert_eq!(o.attention[0].severity, Severity::Critical);
         assert_eq!(o.events[0].severity, Severity::Critical);
+    }
+
+    #[test]
+    fn settings_round_trip_and_survive_bad_json() {
+        let mut st = Store::open_in_memory().unwrap();
+        assert_eq!(st.setting::<serde_json::Value>("k").unwrap(), None);
+        st.set_setting("k", &serde_json::json!({ "a": 1 })).unwrap();
+        st.set_setting("k", &serde_json::json!({ "a": 2 })).unwrap();
+        assert_eq!(
+            st.setting::<serde_json::Value>("k").unwrap(),
+            Some(serde_json::json!({ "a": 2 }))
+        );
+        assert_eq!(st.setting::<u32>("k").unwrap(), None);
     }
 }

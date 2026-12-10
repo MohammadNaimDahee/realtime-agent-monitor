@@ -173,7 +173,7 @@ function apply(qc: QueryClient, batch: LiveMessage[], throttle: SummaryThrottle)
     const known = new Set((qc.getQueryData<Attention[]>(keys.attentionOpen) ?? []).map((a) => a.id));
     for (const a of attention.values()) {
       if (a.status === "open" && !known.has(a.id) && (a.severity === "high" || a.severity === "critical")) {
-        pushToast({ id: a.id, title: a.title, detail: a.detail, severity: a.severity, agent: a.agent, sessionId: a.session_id });
+        pushToast({ id: a.id, title: a.title, detail: a.detail, severity: a.severity, agent: a.agent, sessionId: a.session_id, eventId: a.event_id });
       }
     }
     qc.setQueryData<Attention[]>(keys.attentionOpen, (old) => {

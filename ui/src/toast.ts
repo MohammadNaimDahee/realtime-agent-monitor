@@ -8,6 +8,8 @@ export interface Toast {
   severity: Severity;
   agent: string;
   sessionId: string;
+  /** The step behind the alert; clicking the toast jumps to it. */
+  eventId?: string;
 }
 
 let toasts: Toast[] = [];

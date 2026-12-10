@@ -10,7 +10,7 @@ import { SessionDetail } from "./SessionDetail";
 
 type Filter = "all" | "active" | "attention";
 
-export function Sessions({ selected, tab, onSelect, agentFilter }: { selected: string | null; tab?: string; onSelect: (id: string | null, replace?: boolean) => void; agentFilter: string | null }) {
+export function Sessions({ selected, tab, focusEvent, onSelect, agentFilter }: { selected: string | null; tab?: string; focusEvent?: string; onSelect: (id: string | null, replace?: boolean) => void; agentFilter: string | null }) {
   const now = useNow(10_000);
   const sessions = useQuery({ queryKey: keys.sessions, queryFn: api.sessions });
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
@@ -113,7 +113,7 @@ export function Sessions({ selected, tab, onSelect, agentFilter }: { selected: s
       </aside>
       <section className="min-w-0 flex-1">
         {current ? (
-          <SessionDetail key={current.id} session={current} now={now} initialTab={tab} />
+          <SessionDetail key={current.id} session={current} now={now} initialTab={tab} focusEvent={focusEvent} />
         ) : (
           <Empty icon={<Sparkles className="size-5" />} title="Pick a session" className="h-full">
             Select a session on the left to see what was asked, what the agent did and what came of it.

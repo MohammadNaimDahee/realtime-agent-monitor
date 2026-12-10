@@ -15,7 +15,7 @@ export function useNow(ms: number): number {
 export type View = "overview" | "sessions" | "inbox" | "search" | "usage" | "settings";
 export type Route =
   | { view: "overview" }
-  | { view: "sessions"; session: string | null; tab?: string }
+  | { view: "sessions"; session: string | null; tab?: string; event?: string }
   | { view: "inbox" }
   | { view: "search"; q: string }
   | { view: "usage" }
@@ -28,7 +28,8 @@ function parse(hash: string): Route {
     case "sessions":
     case "live": // older links
       // #/sessions/<id>/<tab> opens a session on a given tab (e.g. subagents).
-      return { view: "sessions", session: rest[0] ? decodeURIComponent(rest[0]) : null, tab: rest[1] || undefined };
+      // #/sessions/<id>/activity/<eventId> jumps to one step in the timeline.
+      return { view: "sessions", session: rest[0] ? decodeURIComponent(rest[0]) : null, tab: rest[1] || undefined, event: rest[2] ? decodeURIComponent(rest[2]) : undefined };
     case "inbox":
       return { view: "inbox" };
     case "search":
@@ -47,7 +48,7 @@ export function href(r: Route): string {
     case "overview":
       return "#/";
     case "sessions":
-      return `#/sessions${r.session ? `/${encodeURIComponent(r.session)}${r.tab ? `/${r.tab}` : ""}` : ""}`;
+      return `#/sessions${r.session ? `/${encodeURIComponent(r.session)}${r.tab ? `/${r.tab}${r.event ? `/${encodeURIComponent(r.event)}` : ""}` : ""}` : ""}`;
     case "search":
       return `#/search${r.q ? `/${encodeURIComponent(r.q)}` : ""}`;
     default:
@@ -166,3 +167,6 @@ export function useTheme(): [Theme, (t: Theme) => void] {
   }, [theme]);
   return [theme, setTheme];
 }
+
+/** Link to one step of a session, opened in its Full activity timeline. */
+export const eventHref = (sessionId: string, eventId: string) => href({ view: "sessions", session: sessionId, tab: "activity", event: eventId });

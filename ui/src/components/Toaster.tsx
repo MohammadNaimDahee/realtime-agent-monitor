@@ -1,3 +1,4 @@
+import { eventHref } from "../hooks";
 import { X } from "lucide-react";
 import { dropToast, useToasts } from "../toast";
 import { agentInfo, SEVERITY_STYLE } from "../format";
@@ -15,7 +16,8 @@ export function Toaster({ onOpen }: { onOpen: (sessionId: string) => void }) {
             type="button"
             className="flex w-full items-start gap-3 py-3 pl-4 pr-9 text-left"
             onClick={() => {
-              onOpen(t.sessionId);
+              if (t.eventId) location.hash = eventHref(t.sessionId, t.eventId);
+              else onOpen(t.sessionId);
               dropToast(t.id);
             }}
           >
@@ -23,7 +25,7 @@ export function Toaster({ onOpen }: { onOpen: (sessionId: string) => void }) {
             <span className="min-w-0">
               <span className="block text-[13px] font-medium text-fg">{t.title}</span>
               {t.detail && <span className="mt-0.5 block truncate font-mono text-[11px] text-fg-2">{t.detail}</span>}
-              <span className="mt-1 block text-[11px] text-fg-3">{agentInfo(t.agent).name} · click to open</span>
+              <span className="mt-1 block text-[11px] text-fg-3">{agentInfo(t.agent).name} · click to see the step</span>
             </span>
           </button>
           <button type="button" aria-label="Close" onClick={() => dropToast(t.id)} className="absolute right-2 top-2 rounded p-1 text-fg-3 hover:bg-hover hover:text-fg">

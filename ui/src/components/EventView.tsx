@@ -50,8 +50,8 @@ export function KindIcon({ kind, className = "size-3.5" }: { kind: EventKind; cl
  * One line per event: the summary and a few flags. Nothing else is loaded until the user expands
  * the row; then the full event (prompt text, output, diff) is fetched on demand.
  */
-export function EventRow({ ev, result, compact = false }: { ev: AgentEvent; result?: AgentEvent; compact?: boolean }) {
-  const [open, setOpen] = useState(false);
+export function EventRow({ ev, result, compact = false, defaultOpen = false, highlight = false }: { ev: AgentEvent; result?: AgentEvent; compact?: boolean; defaultOpen?: boolean; highlight?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   if (ev.kind === "idle" || ev.kind === "session_start" || ev.kind === "session_end" || ev.kind === "subagent_stop") {
     return (
       <div className="flex items-center gap-2.5 py-1.5 pl-1 text-[11px] text-fg-3">
@@ -68,7 +68,7 @@ export function EventRow({ ev, result, compact = false }: { ev: AgentEvent; resu
   const system = ev.kind === "assistant_message" && !!ev.payload.system;
 
   return (
-    <div className={cx("group rounded-lg", isPrompt && "my-1.5 border border-accent/20 bg-accent/[0.06]", open && !isPrompt && "bg-sunken/60 ring-1 ring-line")}>
+    <div className={cx("group rounded-lg", isPrompt && "my-1.5 border border-accent/20 bg-accent/[0.06]", open && !isPrompt && "bg-sunken/60 ring-1 ring-line", highlight && "ring-2 ring-accent/70")}>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent">
         <span className="mt-[3px]">
           <KindIcon kind={ev.kind} />
@@ -100,7 +100,7 @@ export function EventRow({ ev, result, compact = false }: { ev: AgentEvent; resu
 }
 
 /** Full content of one event, fetched lazily. */
-export function EventDetail({ id }: { id: string }) {
+export function EventDetail({ id, className }: { id: string; className?: string }) {
   const q = useQuery({ queryKey: keys.event(id), queryFn: () => api.event(id), staleTime: Infinity });
   if (q.isLoading)
     return (
@@ -112,7 +112,7 @@ export function EventDetail({ id }: { id: string }) {
   const { event: ev, result } = q.data;
   const p = ev.payload;
   return (
-    <div className="animate-in px-2 pb-2.5 pl-8 space-y-2 text-[13px]">
+    <div className={cx("animate-in space-y-2 text-[13px]", className ?? "px-2 pb-2.5 pl-8")}>
       {(() => {
         switch (ev.kind) {
           case "prompt":

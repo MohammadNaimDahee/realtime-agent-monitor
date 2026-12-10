@@ -12,6 +12,8 @@ import type {
   ScopeKind,
   SubagentCounts,
   ProjectSettings,
+  NotificationSettings,
+  SessionTools,
 } from "./types";
 
 /** Per-install token, injected by the daemon into the served page. Needed for POSTs. */
@@ -39,6 +41,8 @@ const enc = encodeURIComponent;
 export const api = {
   sessions: () => get<Session[]>("/api/sessions?limit=500"),
   summary: (id: string) => get<SessionSummary>(`/api/sessions/${enc(id)}/summary`),
+  /** Tools the agent and each subagent run could use (`null` when the logs don't say). */
+  sessionTools: (id: string) => get<SessionTools | null>(`/api/sessions/${enc(id)}/tools`),
   /** Summaries and small flags only. Full content comes from `event()` on demand. */
   events: (id: string, opts: { from?: number; to?: number; limit?: number; subagent?: string } = {}) => {
     const q = new URLSearchParams({ light: "1", limit: String(opts.limit ?? 1000) });
@@ -58,6 +62,8 @@ export const api = {
   usage: (days: number) => get<UsageRow[]>(`/api/usage?days=${days}`),
   agents: () => get<AgentInfo[]>("/api/agents"),
   settings: () => get<Settings>("/api/settings"),
+  setNotifications: (change: Partial<Pick<NotificationSettings, "enabled" | "on_finish">>) => post<NotificationSettings>("/api/notifications", change),
+  testNotification: () => post<{ ok: boolean }>("/api/notifications/test"),
   /** Monitor (`true`) or stop monitoring an agent, subagent (`agent/name`), project folder, model or session. */
   setScope: (kind: ScopeKind, value: string, monitored: boolean, project?: string) => post<unknown>("/api/scope", { kind, value, monitored, project }),
   /** Permanently delete what was recorded for one scope entry. */

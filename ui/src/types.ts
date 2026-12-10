@@ -155,7 +155,7 @@ export interface Settings {
   muted_ids: string[];
   version: string;
   port: number;
-  notify: boolean;
+  notifications: NotificationSettings;
   import_days: number;
 }
 
@@ -236,6 +236,13 @@ export interface SubagentRun {
   tool_usage: ToolCount[];
 }
 
+/** Tools available in a session, from the agent's logs (`null`: not recorded). */
+export interface SessionTools {
+  main: string[];
+  /** Per subagent run id. */
+  runs: Record<string, string[]>;
+}
+
 export interface ToolCount {
   name: string;
   n: number;
@@ -266,4 +273,16 @@ export interface ProjectSettings {
       monitored: boolean;
     }[];
   }[];
+}
+
+/** Desktop notification choices (Settings → Notifications). */
+export interface NotificationSettings {
+  /** Notify when something needs you: approvals, risky commands, secret files. */
+  enabled: boolean;
+  /** Also notify when an agent finishes its turn. */
+  on_finish: boolean;
+  /** Started with `--no-notify`: choices are saved but nothing is shown. */
+  disabled_by_flag: boolean;
+  /** Desktop notifications exist on this OS (macOS, Linux today). */
+  supported: boolean;
 }

@@ -8,7 +8,15 @@ mod util;
 
 use fleetperch_core::Batch;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Tools available in one session: the main agent's, and each subagent run's (by run id).
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct SessionTools {
+    pub main: Vec<String>,
+    pub runs: BTreeMap<String, Vec<String>>,
+}
 
 pub trait Adapter: Send + Sync {
     /// Stable identifier, used as the `agent` field and in `fleetperch hook <id>`.
@@ -41,6 +49,12 @@ pub trait Adapter: Send + Sync {
     /// Subagents defined inside one project (e.g. `<project>/.claude/agents/*.md`).
     fn project_subagents(&self, _project: &std::path::Path) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The tools the agent (and each subagent run) had available in one session, as its logs
+    /// record them; `None` when this agent's logs don't say. Only tool names are read.
+    fn session_tools(&self, _source: &Path) -> Option<SessionTools> {
+        None
     }
 
     /// Whether the agent appears to be installed on this machine.

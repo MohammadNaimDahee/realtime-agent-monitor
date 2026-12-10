@@ -25,17 +25,19 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, keys } from "../api";
-import type { AgentEvent, Attention, EventKind, FileStat, Session, SessionSummary, SubagentRun, ToolCount, Turn } from "../types";
+import type { AgentEvent, Attention, EventKind, FileStat, Session, SessionSummary, SessionTools, SubagentRun, ToolCount, Turn } from "../types";
 import { agentInfo, basename, compact, dirname, displayStatus, duration, relTime, sessionTitle, shortPath, SEVERITY_RANK, absTime, clock } from "../format";
 import { AgentMark, Button, Card, CardHeader, ContextRing, CopyButton, cx, Empty, Segmented, SeverityIcon, Skeleton, StatusPill, Tag } from "../components/ui";
 import { BarList } from "../components/charts";
 import { EventDetail, EventRow } from "../components/EventView";
+import { AlertExpand, ExpandChevron, useExpanded } from "../components/AlertItem";
+import { AvailableTools } from "../components/ToolAccess";
 
 type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "activity";
 
 const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "activity"];
 
-export function SessionDetail({ session: s, now, initialTab }: { session: Session; now: number; initialTab?: string }) {
+export function SessionDetail({ session: s, now, initialTab, focusEvent }: { session: Session; now: number; initialTab?: string; focusEvent?: string }) {
   const valid = (t?: string): t is Tab => (TABS as string[]).includes(t ?? "");
   const [tab, setTabState] = useState<Tab>(() => (valid(initialTab) ? initialTab : "summary"));
   // Follow the address (#/sessions/<id>/<tab>) and keep it current, so a tab can be linked.
@@ -76,7 +78,7 @@ export function SessionDetail({ session: s, now, initialTab }: { session: Sessio
             {tab === "turns" && sm && <TurnsTab s={s} sm={sm} now={now} />}
             {tab === "files" && sm && <FilesTab s={s} files={sm.files} now={now} />}
             {tab === "commands" && sm && <CommandsTab s={s} sm={sm} />}
-            {tab === "activity" && <ActivityTab s={s} />}
+            {tab === "activity" && <ActivityTab s={s} focus={focusEvent} />}
           </>
         )}
       </div>
@@ -108,9 +110,10 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
   const attention = useQuery({ queryKey: keys.attentionOpen, queryFn: () => api.attention("open") });
   const mine = (attention.data ?? []).filter((a) => a.session_id === s.id).sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || b.ts - a.ts);
   const dismiss = useMutation({
-    mutationFn: (id: string) => api.setAttention(id, "dismiss"),
+    mutationFn: ({ id, action }: { id: string; action: "dismiss" | "resolve" | "reopen" }) => api.setAttention(id, action),
     onSuccess: (a) => qc.setQueryData<Attention[]>(keys.attentionOpen, (old) => old?.filter((x) => x.id !== a.id)),
   });
+  const expanded = useExpanded();
   const a = agentInfo(s.agent);
   const added = sm?.files.reduce((n, f) => n + f.added, 0) ?? 0;
   const removed = sm?.files.reduce((n, f) => n + f.removed, 0) ?? 0;
@@ -180,14 +183,20 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
       {mine.length > 0 && (
         <div className="mt-3 space-y-1.5">
           {mine.slice(0, 3).map((x) => (
-            <div key={x.id} className={cx("flex items-center gap-2.5 rounded-lg border px-3 py-2", x.severity === "critical" ? "border-crit/35 bg-crit/10" : x.severity === "high" ? "border-serious/35 bg-serious/10" : "border-warn/30 bg-warn/10")}>
-              <SeverityIcon severity={x.severity} />
-              <span className="text-[13px] font-medium text-fg">{x.title}</span>
-              {x.detail && <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-2">{x.detail}</span>}
-              <span className="ml-auto shrink-0 text-[11px] text-fg-3">{relTime(x.ts, now)}</span>
-              <button type="button" aria-label="Dismiss" onClick={() => dismiss.mutate(x.id)} className="rounded p-1 text-fg-3 hover:bg-hover hover:text-fg">
-                <X className="size-3.5" />
-              </button>
+            <div key={x.id} className={cx("rounded-lg border px-3 py-2", x.severity === "critical" ? "border-crit/35 bg-crit/10" : x.severity === "high" ? "border-serious/35 bg-serious/10" : "border-warn/30 bg-warn/10")}>
+              <div className="flex items-center gap-2.5">
+                <button type="button" aria-expanded={expanded.isOpen(x.id)} onClick={() => expanded.toggle(x.id)} title="Show the full step" className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
+                  <ExpandChevron open={expanded.isOpen(x.id)} />
+                  <SeverityIcon severity={x.severity} />
+                  <span className="shrink-0 text-[13px] font-medium text-fg">{x.title}</span>
+                  {x.detail && !expanded.isOpen(x.id) && <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-2">{x.detail}</span>}
+                </button>
+                <span className="ml-auto shrink-0 text-[11px] text-fg-3">{relTime(x.ts, now)}</span>
+                <button type="button" aria-label="Dismiss" onClick={() => dismiss.mutate({ id: x.id, action: "dismiss" })} className="rounded p-1 text-fg-3 hover:bg-hover hover:text-fg">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+              {expanded.isOpen(x.id) && <AlertExpand a={x} compact onAct={(action) => dismiss.mutate({ id: x.id, action })} />}
             </div>
           ))}
           {mine.length > 3 && <p className="text-[11px] text-fg-3">+{mine.length - 3} more in the inbox</p>}
@@ -234,6 +243,7 @@ function Metric({ label, value, sub, tone }: { label: string; value: React.React
 // ---------- summary ----------
 
 function SummaryTab({ s, sm, now, goTurns, goFiles, goSubagents }: { s: Session; sm: SessionSummary; now: number; goTurns: () => void; goFiles: () => void; goSubagents: () => void }) {
+  const avail = useQuery({ queryKey: ["tools", s.id], queryFn: () => api.sessionTools(s.id), staleTime: 60_000 });
   const offset = turnOffset(sm);
   const recentTurns = sm.turns
     .map((t, i) => ({ t, n: t.prompt ? offset + sm.turns.slice(0, i + 1).filter((x) => x.prompt).length : 0 }))
@@ -341,16 +351,18 @@ function SummaryTab({ s, sm, now, goTurns, goFiles, goSubagents }: { s: Session;
           </Card>
 
           <Card>
-            <CardHeader icon={<Wrench className="size-4" />} title="Tools used" subtitle="By the main agent and by each subagent" />
+            <CardHeader icon={<Wrench className="size-4" />} title="Tools" subtitle="What the main agent and each subagent could use, and what they used (highlighted)" />
             <div className="px-4 pb-4">
               <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Main agent</p>
               {sm.tools.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <BarList rows={sm.tools.slice(0, 8).map((t) => ({ key: t.name, label: t.name, value: t.n }))} />}
+              <AvailableTools tools={avail.isLoading ? undefined : (avail.data?.main ?? null)} used={sm.tools} className="mt-2.5" />
               {subagentTools(sm).map(([name, tools]) => (
                 <div key={name} className="mt-3 border-t border-line pt-3">
                   <p className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-3">
                     <Network className="size-3" /> {name}
                   </p>
                   {tools.length === 0 ? <p className="text-xs text-fg-3">No tool calls.</p> : <ToolList tools={tools} />}
+                  <AvailableTools tools={avail.isLoading ? undefined : typeTools(sm, avail.data, name)} used={tools} className="mt-2" />
                 </div>
               ))}
             </div>
@@ -575,6 +587,13 @@ function plainText(s: string) {
 
 // ---------- subagents ----------
 
+/** Tools any run of one subagent type could use (`null` when no run recorded them). */
+function typeTools(sm: SessionSummary, t: SessionTools | null | undefined, name: string): string[] | null {
+  const all = new Set<string>();
+  for (const r of sm.subagent_runs) if (r.name === name) for (const x of t?.runs[r.id] ?? []) all.add(x);
+  return all.size ? [...all] : null;
+}
+
 /** Tool usage summed per subagent type (e.g. all Explore runs together). */
 function subagentTools(sm: SessionSummary): [string, ToolCount[]][] {
   const by = new Map<string, Map<string, number>>();
@@ -693,28 +712,109 @@ function RunCard({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
       </div>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-b-xl border-t border-line px-4 py-2 text-[11px] font-medium text-fg-3 hover:bg-hover hover:text-fg-2">
         <ChevronRight className={cx("size-3.5 transition-transform", open && "rotate-90")} />
-        {open ? "Hide activity" : `Show activity (${r.events})`}
+        {open ? "Hide details" : `Details: summary, files, commands, full activity (${r.events} steps)`}
       </button>
-      {open && <RunSteps sessionId={s.id} run={r.id} />}
+      {open && <RunDetail s={s} r={r} />}
     </article>
   );
 }
 
-function RunSteps({ sessionId, run }: { sessionId: string; run: string }) {
-  const q = useQuery({ queryKey: ["run", sessionId, run], queryFn: () => api.events(sessionId, { subagent: run, limit: 500 }), staleTime: 10_000 });
+type RunTab = "summary" | "files" | "commands" | "activity";
+
+/** One subagent run, with the same views as a session: summary, files, commands, full activity. */
+function RunDetail({ s, r }: { s: Session; r: SubagentRun }) {
+  const [tab, setTab] = useState<RunTab>("summary");
+  const q = useQuery({ queryKey: ["run", s.id, r.id], queryFn: () => api.events(s.id, { subagent: r.id, limit: 500 }), staleTime: 10_000 });
+  const avail = useQuery({ queryKey: ["tools", s.id], queryFn: () => api.sessionTools(s.id), staleTime: 60_000 });
   const { rows, results } = useMemo(() => attachResults(q.data ?? [], false), [q.data]);
-  if (q.isLoading)
-    return (
-      <div className="flex items-center gap-2 px-4 pb-3 text-xs text-fg-3">
-        <Loader2 className="size-3.5 animate-spin" /> Loading activity…
-      </div>
-    );
+  const cmds = rows.filter((e) => e.kind === "command_exec");
+  const edits = rows.filter((e) => e.kind === "file_edit");
+  const [openFile, setOpenFile] = useState<string | null>(null);
+  const tabs: [RunTab, string, number | undefined][] = [
+    ["summary", "Summary", undefined],
+    ["files", "Files", r.files.length],
+    ["commands", "Commands", r.commands],
+    ["activity", "Full activity", r.events],
+  ];
   return (
-    <div className="border-t border-line px-2 py-2">
-      {rows.length >= 500 && <p className="px-2 pb-1 text-[11px] text-fg-3">Showing the first 500 steps.</p>}
-      {rows.map((e) => (
-        <EventRow key={e.id} ev={e} result={results.get(e.id)} compact />
-      ))}
+    <div className="border-t border-line">
+      <div className="flex items-center gap-1 border-b border-line px-3" role="tablist" aria-label={`${r.name} run views`}>
+        {tabs.map(([id, label, n]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={cx("relative -mb-px inline-flex h-8 items-center gap-1.5 px-2.5 text-[12px] font-medium", tab === id ? "text-fg" : "text-fg-3 hover:text-fg-2")}
+          >
+            {label}
+            {n !== undefined && <span className="tabular-nums text-[10px] text-fg-3">{n}</span>}
+            {tab === id && <span className="absolute inset-x-1.5 -bottom-px h-0.5 rounded-full bg-accent" />}
+          </button>
+        ))}
+      </div>
+      {q.isLoading && tab !== "summary" ? (
+        <div className="flex items-center gap-2 px-4 py-3 text-xs text-fg-3">
+          <Loader2 className="size-3.5 animate-spin" /> Loading…
+        </div>
+      ) : (
+        <div className="px-2 py-2">
+          {tab === "summary" && (
+            <div className="space-y-3 px-2 py-1">
+              {r.description && (
+                <div>
+                  <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Task</p>
+                  <p className="text-xs text-fg-2">{r.description}</p>
+                </div>
+              )}
+              <div>
+                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Report</p>
+                {r.outcome ? <EventDetail id={r.outcome.id} className="px-0 pb-0" /> : <p className="text-xs text-fg-3">No report yet.</p>}
+              </div>
+              <div>
+                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-fg-3">Tools</p>
+                {r.tool_usage.length > 0 ? <ToolList tools={r.tool_usage} /> : <p className="text-xs text-fg-3">No tool calls.</p>}
+                <AvailableTools tools={avail.isLoading ? undefined : (avail.data?.runs[r.id] ?? null)} used={r.tool_usage} className="mt-2" />
+              </div>
+            </div>
+          )}
+          {tab === "files" &&
+            (r.files.length === 0 ? (
+              <p className="px-2 py-2 text-xs text-fg-3">No files changed by this run.</p>
+            ) : (
+              r.files.map((f) => {
+                const mine = edits.filter((e) => e.payload.path === f || e.summary === f);
+                const isOpen = openFile === f;
+                return (
+                  <div key={f} className="rounded-md">
+                    <button type="button" aria-expanded={isOpen} onClick={() => setOpenFile(isOpen ? null : f)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover" title={f}>
+                      <ChevronRight className={cx("size-3.5 shrink-0 text-fg-3 transition-transform", isOpen && "rotate-90")} />
+                      <FileCode2 className="size-3.5 shrink-0 text-fg-3" />
+                      <span className="font-medium text-fg">{basename(f)}</span>
+                      <span className="truncate text-fg-3">{dirname(shortPath(f, s.cwd))}</span>
+                      <span className="ml-auto shrink-0 text-[11px] text-fg-3">{mine.length} edit{mine.length === 1 ? "" : "s"}</span>
+                    </button>
+                    {isOpen && (
+                      <div className="pl-5">
+                        {mine.length ? mine.map((e) => <EventRow key={e.id} ev={e} result={results.get(e.id)} compact />) : <p className="px-2 py-1 text-xs text-fg-3">Edits to this file are outside the loaded steps.</p>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            ))}
+          {tab === "commands" && (cmds.length === 0 ? <p className="px-2 py-2 text-xs text-fg-3">No commands run by this run.</p> : cmds.map((e) => <EventRow key={e.id} ev={e} result={results.get(e.id)} compact />))}
+          {tab === "activity" && (
+            <>
+              {rows.length >= 500 && <p className="px-2 pb-1 text-[11px] text-fg-3">Showing the first 500 steps.</p>}
+              {rows.map((e) => (
+                <EventRow key={e.id} ev={e} result={results.get(e.id)} compact />
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -865,7 +965,7 @@ function attachResults(evs: AgentEvent[], keepThinking: boolean) {
   return { rows, results };
 }
 
-function ActivityTab({ s }: { s: Session }) {
+function ActivityTab({ s, focus }: { s: Session; focus?: string }) {
   const events = useQuery({ queryKey: keys.events(s.id), queryFn: () => api.events(s.id) });
   const [group, setGroup] = useState("all");
   const [thinking, setThinking] = useState(false);
@@ -882,8 +982,26 @@ function ActivityTab({ s }: { s: Session }) {
 
   const v = useVirtualizer({ count: rows.length, getScrollElement: () => scroller.current, estimateSize: () => 34, overscan: 16, getItemKey: (i) => rows[i]!.id });
 
+  // Jump to one step (from an alert): stop following the tail, scroll it into the middle, open it.
+  const focusIdx = focus ? rows.findIndex((e) => e.id === focus) : -1;
+  const [focusMissing, setFocusMissing] = useState(false);
   useEffect(() => {
-    if (stuck && rows.length) {
+    if (!focus || !events.data) return;
+    if (focusIdx < 0) {
+      setFocusMissing(true);
+      return;
+    }
+    setFocusMissing(false);
+    setStuck(false);
+    v.scrollToIndex(focusIdx, { align: "center" });
+    // Rows are measured as they render; settle once more after layout.
+    const t = setTimeout(() => v.scrollToIndex(focusIdx, { align: "center" }), 120);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, focusIdx >= 0, events.data === undefined]);
+
+  useEffect(() => {
+    if (stuck && rows.length && !(focus && focusIdx >= 0)) {
       v.scrollToIndex(rows.length - 1, { align: "end" });
       requestAnimationFrame(() => scroller.current && (scroller.current.scrollTop = scroller.current.scrollHeight));
     }
@@ -909,6 +1027,9 @@ function ActivityTab({ s }: { s: Session }) {
         One line per step. Prompts, output and diffs load only when you expand a row.
         {(events.data?.length ?? 0) >= 1000 && " Showing the latest 1,000 steps."}
       </p>
+      {focus && focusMissing && (
+        <p className="border-b border-line bg-warn/10 px-6 py-1.5 text-[11px] text-warn-fg">That step isn't in the list: it's hidden by the filters above or older than the latest 1,000 steps.</p>
+      )}
       <div
         ref={scroller}
         className="relative min-h-0 flex-1 overflow-y-auto px-4 py-2"
@@ -930,7 +1051,7 @@ function ActivityTab({ s }: { s: Session }) {
             const e = rows[it.index]!;
             return (
               <div key={it.key} data-index={it.index} ref={v.measureElement} className="absolute inset-x-0" style={{ transform: `translateY(${it.start}px)` }}>
-                <EventRow ev={e} result={results.get(e.id)} />
+                <EventRow ev={e} result={results.get(e.id)} defaultOpen={e.id === focus} highlight={e.id === focus} />
               </div>
             );
           })}

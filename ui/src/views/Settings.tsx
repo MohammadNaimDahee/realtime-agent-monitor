@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BellOff, Bot, CheckCircle2, ChevronRight, Cpu, FolderOpen, FolderX, Loader2, Plus, Search as SearchIcon, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, Bell, BellOff, Bot, CheckCircle2, ChevronRight, Cpu, FolderOpen, FolderX, Loader2, Plus, Search as SearchIcon, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { AgentSettings, ProjectOption, ScopeKind, Settings as SettingsData } from "../types";
 import { agentInfo, basename, compact, relTime, sessionTitle, sortAgents } from "../format";
@@ -25,6 +25,7 @@ export function Settings() {
             ["projects", "Projects"],
             ["models", "Models"],
             ["muted", "Muted sessions"],
+            ["notifications", "Notifications"],
             ["privacy", "Privacy"],
           ].map(([id, label]) => (
             <button
@@ -46,6 +47,7 @@ export function Settings() {
             <ProjectsCard d={d} />
             <ModelsCard d={d} />
             <MutedCard d={d} />
+            <NotificationsCard d={d} />
           </>
         )}
 
@@ -61,7 +63,7 @@ export function Settings() {
 
         {d && (
           <p className="text-center text-[11px] text-fg-3">
-            FleetPerch {d.version} · port {d.port} · desktop notifications {d.notify ? "on" : "off"}
+            FleetPerch {d.version} · port {d.port}
           </p>
         )}
       </div>
@@ -512,6 +514,71 @@ function MutedCard({ d }: { d: SettingsData }) {
         })}
       </div>
     </Card>
+  );
+}
+
+// ---------- notifications ----------
+
+function NotificationsCard({ d }: { d: SettingsData }) {
+  const qc = useQueryClient();
+  const n = d.notifications;
+  const change = useMutation({
+    mutationFn: api.setNotifications,
+    onSuccess: (next) => qc.setQueryData<SettingsData>(["settings"], (old) => (old ? { ...old, notifications: next } : old)),
+  });
+  const test = useMutation({ mutationFn: api.testNotification });
+  const blocked = n.disabled_by_flag || !n.supported;
+  return (
+    <Card id="set-notifications" className="scroll-mt-4">
+      <CardHeader
+        icon={<Bell className="size-4" />}
+        title="Notifications"
+        subtitle="Desktop notifications, so you don't have to keep the dashboard open."
+        actions={
+          <Button variant="outline" size="xs" disabled={blocked || !n.enabled || test.isPending} onClick={() => test.mutate()}>
+            {test.isPending ? <Loader2 className="size-3 animate-spin" /> : <Bell className="size-3" />} Send a test
+          </Button>
+        }
+      />
+      {!n.supported && <p className="mx-4 mb-2 rounded-md bg-warn/10 px-3 py-2 text-xs text-warn-fg">Desktop notifications aren't available on this system yet. The Inbox still shows every alert.</p>}
+      {n.supported && n.disabled_by_flag && (
+        <p className="mx-4 mb-2 rounded-md bg-warn/10 px-3 py-2 text-xs text-warn-fg">
+          FleetPerch was started with <code>--no-notify</code>, so nothing is shown until it is restarted without it. Your choices below are still saved.
+        </p>
+      )}
+      {test.isSuccess && <p className="mx-4 mb-2 text-xs text-good-fg">Test sent. If nothing appeared, allow notifications for Script Editor (macOS) in your system settings.</p>}
+      {test.isError && <p className="mx-4 mb-2 text-xs text-crit-fg">Couldn't send a test notification.</p>}
+      <div className="divide-y divide-line border-t border-line">
+        <NotifyRow
+          title="When an agent needs you"
+          meta="Waiting for your approval, risky commands (force push, recursive delete, curl | sh …) and secret-file access."
+          checked={n.enabled}
+          busy={change.isPending}
+          onChange={(v) => change.mutate({ enabled: v })}
+        />
+        <NotifyRow
+          title="When an agent finishes its turn"
+          meta="Useful when you step away while an agent works. At most one notification per session every 15 seconds."
+          checked={n.enabled && n.on_finish}
+          disabled={!n.enabled}
+          busy={change.isPending}
+          onChange={(v) => change.mutate({ on_finish: v })}
+        />
+      </div>
+      {change.isError && <p className="px-4 py-2 text-xs text-crit-fg">Couldn't save. Is the FleetPerch daemon running?</p>}
+    </Card>
+  );
+}
+
+function NotifyRow({ title, meta, checked, onChange, busy, disabled }: { title: string; meta: string; checked: boolean; onChange: (v: boolean) => void; busy?: boolean; disabled?: boolean }) {
+  return (
+    <div className={cx("flex items-center gap-3 px-4 py-3", disabled && "opacity-50")}>
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-medium text-fg">{title}</p>
+        <p className="mt-0.5 text-xs text-fg-3">{meta}</p>
+      </div>
+      <Switch checked={checked} onChange={onChange} label={title} busy={busy || disabled} />
+    </div>
   );
 }
 

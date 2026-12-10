@@ -16,7 +16,7 @@ use fleetperch_adapters::Adapter;
 use fleetperch_core::scope::ScopeKind;
 use fleetperch_core::store::{EventFilter, IngestOutcome, Store};
 use fleetperch_core::{brand, now_ms, AttentionStatus, Batch, LiveMessage, Severity};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
@@ -27,7 +27,9 @@ pub struct AppState {
     pub live: broadcast::Sender<Arc<str>>,
     pub token: String,
     pub port: u16,
-    pub notify: bool,
+    /// `false` when started with `--no-notify`: overrides the user's preference.
+    pub notify_allowed: bool,
+    notify_prefs: RwLock<NotifyPrefs>,
     pub adapters: Vec<Box<dyn Adapter>>,
     /// Agents the user switched off in settings (mirrors the store).
     disabled: RwLock<BTreeSet<String>>,
@@ -47,7 +49,11 @@ impl AppState {
         import_days: u64,
     ) -> Self {
         let (live, _) = broadcast::channel(4096);
-        let disabled = lock(&store).scope().agents_off.clone();
+        let (disabled, notify_prefs) = {
+            let s = lock(&store);
+            let prefs = s.setting(NOTIFY_KEY).ok().flatten().unwrap_or_default();
+            (s.scope().agents_off.clone(), prefs)
+        };
         Self {
             disabled: RwLock::new(disabled),
             import_days,
@@ -55,7 +61,8 @@ impl AppState {
             live,
             token,
             port,
-            notify,
+            notify_allowed: notify,
+            notify_prefs: RwLock::new(notify_prefs),
             adapters: fleetperch_adapters::all(),
             last_notified: Mutex::new(HashMap::new()),
         }
@@ -89,11 +96,23 @@ impl AppState {
             }
         }
         for a in out.attention {
-            if self.notify && a.status == AttentionStatus::Open && a.severity >= Severity::High {
+            if a.status == AttentionStatus::Open && self.should_notify(&a) {
                 self.maybe_notify(&a);
             }
             send(LiveMessage::Attention(a));
         }
+    }
+
+    fn notify_prefs(&self) -> NotifyPrefs {
+        *self.notify_prefs.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Needs-you alerts (high and critical) always notify; "finished" only when opted in.
+    fn should_notify(&self, a: &fleetperch_core::Attention) -> bool {
+        let prefs = self.notify_prefs();
+        self.notify_allowed
+            && prefs.enabled
+            && (a.severity >= Severity::High || (prefs.on_finish && a.rule_id == FINISHED_RULE))
     }
 
     fn maybe_notify(&self, a: &fleetperch_core::Attention) {
@@ -121,6 +140,7 @@ pub fn router(state: Shared) -> Router {
         .route("/sessions/{id}", get(session))
         .route("/sessions/{id}/events", get(events))
         .route("/sessions/{id}/summary", get(summary))
+        .route("/sessions/{id}/tools", get(session_tools))
         .route("/events/{id}", get(event))
         .route("/attention", get(attention))
         .route("/attention/dismiss-all", post(dismiss_all))
@@ -133,6 +153,8 @@ pub fn router(state: Shared) -> Router {
         .route("/settings", get(settings))
         .route("/subagents/counts", get(subagent_counts))
         .route("/settings/project", get(project_settings))
+        .route("/notifications", post(set_notifications))
+        .route("/notifications/test", post(test_notification))
         .route("/scope", post(set_scope))
         .route("/scope/purge", post(purge_scope))
         .route("/hooks/{agent}", post(hook));
@@ -279,6 +301,26 @@ async fn subagent_counts(State(st): State<Shared>) -> ApiResult {
 
 async fn summary(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(with_store(&st, move |s| s.session_summary(&id)).await?).into_response())
+}
+
+/// Tools the agent and each subagent run could use in this session (from its logs).
+async fn session_tools(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    let Some(sess) = with_store(&st, move |s| s.session(&id)).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Some(src) = sess.source_path.map(std::path::PathBuf::from) else {
+        return Ok(Json(Value::Null).into_response());
+    };
+    let st2 = st.clone();
+    let tools = tokio::task::spawn_blocking(move || {
+        st2.adapters
+            .iter()
+            .find(|a| a.id() == sess.agent)
+            .and_then(|a| a.session_tools(&src))
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(tools).into_response())
 }
 
 async fn event(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult {
@@ -493,7 +535,7 @@ async fn settings(State(st): State<Shared>) -> ApiResult {
         "muted_ids": muted_ids,
         "version": env!("CARGO_PKG_VERSION"),
         "port": st.port,
-        "notify": st.notify,
+        "notifications": notifications_json(&st),
         "import_days": st.import_days,
     }))
     .into_response())
@@ -580,6 +622,74 @@ async fn project_settings(State(st): State<Shared>, Query(q): Query<ProjectQuery
         Json(json!({ "path": path, "excluded": scope.project_excluded(&path), "agents": agents }))
             .into_response(),
     )
+}
+
+const NOTIFY_KEY: &str = "notify.prefs";
+const FINISHED_RULE: &str = "attention.finished";
+
+/// The user's desktop-notification choices, saved in the settings table.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyPrefs {
+    /// Notify when something needs you (approvals, risky commands, secret files).
+    pub enabled: bool,
+    /// Also notify when an agent finishes its turn.
+    pub on_finish: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            on_finish: false,
+        }
+    }
+}
+
+fn notifications_json(st: &AppState) -> Value {
+    let p = st.notify_prefs();
+    json!({
+        "enabled": p.enabled,
+        "on_finish": p.on_finish,
+        // Started with --no-notify: the switches are saved but nothing is shown.
+        "disabled_by_flag": !st.notify_allowed,
+        "supported": cfg!(any(target_os = "macos", target_os = "linux")),
+    })
+}
+
+#[derive(Deserialize)]
+struct NotifyChange {
+    enabled: Option<bool>,
+    on_finish: Option<bool>,
+}
+
+/// Turn desktop notifications on or off, and choose whether "finished" notifies.
+async fn set_notifications(State(st): State<Shared>, body: Bytes) -> ApiResult {
+    let Ok(c) = serde_json::from_slice::<NotifyChange>(&body) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    let mut next = st.notify_prefs();
+    if let Some(v) = c.enabled {
+        next.enabled = v;
+    }
+    if let Some(v) = c.on_finish {
+        next.on_finish = v;
+    }
+    with_store(&st, move |s| s.set_setting(NOTIFY_KEY, &next)).await?;
+    *st.notify_prefs.write().unwrap_or_else(|e| e.into_inner()) = next;
+    Ok(Json(notifications_json(&st)).into_response())
+}
+
+/// Show a sample notification so the user can check that the OS lets FleetPerch through.
+async fn test_notification(State(st): State<Shared>) -> ApiResult {
+    if !st.notify_allowed || !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return Ok(StatusCode::CONFLICT.into_response());
+    }
+    desktop_notify::send_text(
+        &format!("{} · test", brand::NAME),
+        "Notifications work. You'll see alerts like this when an agent needs you.",
+    );
+    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -718,5 +828,18 @@ async fn client(mut socket: WebSocket, st: Shared) {
                 _ => {}
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NotifyPrefs;
+
+    #[test]
+    fn notify_prefs_default_on_and_fill_missing_fields() {
+        let d = NotifyPrefs::default();
+        assert!(d.enabled && !d.on_finish);
+        let p: NotifyPrefs = serde_json::from_str(r#"{"on_finish":true}"#).unwrap();
+        assert!(p.enabled && p.on_finish);
     }
 }

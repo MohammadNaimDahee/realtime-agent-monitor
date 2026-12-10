@@ -10,11 +10,16 @@ pub fn send(a: &Attention, agent_name: &str) {
         a.title,
         fleetperch_core::truncate_chars(&a.detail, 140)
     );
+    send_text(&title, &body);
+}
+
+/// Show one notification with this title and body (fire and forget).
+pub fn send_text(title: &str, body: &str) {
     let result = if cfg!(target_os = "macos") {
         let script = format!(
             "display notification {} with title {}",
-            applescript_str(&body),
-            applescript_str(&title)
+            applescript_str(body),
+            applescript_str(title)
         );
         Command::new("osascript")
             .arg("-e")
@@ -26,8 +31,8 @@ pub fn send(a: &Attention, agent_name: &str) {
         Command::new("notify-send")
             .arg("--app-name")
             .arg(brand::NAME)
-            .arg(&title)
-            .arg(&body)
+            .arg(title)
+            .arg(body)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

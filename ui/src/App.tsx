@@ -191,7 +191,7 @@ export function App() {
 
       <main className="flex min-w-0 flex-1 flex-col" aria-label={title[route.view]}>
         {route.view === "overview" && <Overview onOpen={openSession} onInbox={() => go({ view: "inbox" })} onSessions={() => go({ view: "sessions", session: null })} />}
-        {route.view === "sessions" && <Sessions selected={route.session} tab={route.tab} onSelect={(id, replace) => go({ view: "sessions", session: id }, replace)} agentFilter={agentFilter} />}
+        {route.view === "sessions" && <Sessions selected={route.session} tab={route.tab} focusEvent={route.event} onSelect={(id, replace) => go({ view: "sessions", session: id }, replace)} agentFilter={agentFilter} />}
         {route.view === "inbox" && <Inbox onOpen={openSession} />}
         {route.view === "search" && <Search initial={route.q} onQuery={(q) => q !== route.q && go({ view: "search", q }, true)} onOpen={openSession} />}
         {route.view === "usage" && <Usage />}
