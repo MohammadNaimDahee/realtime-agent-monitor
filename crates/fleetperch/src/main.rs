@@ -1,5 +1,6 @@
 //! FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents.
 
+mod approvals;
 mod desktop_notify;
 mod hook;
 mod init;

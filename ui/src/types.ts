@@ -156,6 +156,7 @@ export interface Settings {
   version: string;
   port: number;
   notifications: NotificationSettings;
+  approvals: ApprovalSettings;
   import_days: number;
 }
 
@@ -285,4 +286,29 @@ export interface NotificationSettings {
   disabled_by_flag: boolean;
   /** Desktop notifications exist on this OS (macOS, Linux today). */
   supported: boolean;
+}
+
+/** Settings → Approvals: answering permission prompts from the dashboard. */
+export interface ApprovalSettings {
+  enabled: boolean;
+  wait_secs: number;
+  wait_choices: number[];
+  /** Whether `fleetperch init` added the PermissionRequest hook to Claude Code. */
+  hook_installed: boolean;
+}
+
+/** A permission prompt waiting for an answer. */
+export interface PendingApproval {
+  /** Id of the permission_request event (and of its inbox item). */
+  id: string;
+  session_id: string;
+  agent: string;
+  tool: string;
+  input: unknown;
+  /** Claude Code's suggested "always allow" rules. */
+  suggestions: Record<string, unknown>[];
+  subagent: string | null;
+  created: number;
+  /** When the prompt goes back to the terminal. */
+  expires: number;
 }

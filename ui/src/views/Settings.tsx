@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Bell, BellOff, Bot, CheckCircle2, ChevronRight, Cpu, FolderOpen, FolderX, Loader2, Plus, Search as SearchIcon, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, Bell, BellOff, Bot, Hand, CheckCircle2, ChevronRight, Cpu, FolderOpen, FolderX, Loader2, Plus, Search as SearchIcon, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { AgentSettings, ProjectOption, ScopeKind, Settings as SettingsData } from "../types";
 import { agentInfo, basename, compact, relTime, sessionTitle, sortAgents } from "../format";
@@ -26,6 +26,7 @@ export function Settings() {
             ["models", "Models"],
             ["muted", "Muted sessions"],
             ["notifications", "Notifications"],
+            ["approvals", "Approvals"],
             ["privacy", "Privacy"],
           ].map(([id, label]) => (
             <button
@@ -48,6 +49,7 @@ export function Settings() {
             <ModelsCard d={d} />
             <MutedCard d={d} />
             <NotificationsCard d={d} />
+            <ApprovalsCard d={d} />
           </>
         )}
 
@@ -513,6 +515,62 @@ function MutedCard({ d }: { d: SettingsData }) {
           );
         })}
       </div>
+    </Card>
+  );
+}
+
+// ---------- approvals ----------
+
+function ApprovalsCard({ d }: { d: SettingsData }) {
+  const qc = useQueryClient();
+  const a = d.approvals;
+  const change = useMutation({
+    mutationFn: api.setApprovalPrefs,
+    onSuccess: (next) => qc.setQueryData<SettingsData>(["settings"], (old) => (old ? { ...old, approvals: next } : old)),
+  });
+  const fmt = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : `${s / 60} minutes`);
+  return (
+    <Card id="set-approvals" className="scroll-mt-4">
+      <CardHeader icon={<Hand className="size-4" />} title="Approvals" subtitle="Answer Claude Code's permission prompts here instead of in the terminal." />
+      {!a.hook_installed && (
+        <p className="mx-4 mb-2 rounded-md bg-warn/10 px-3 py-2 text-xs text-warn-fg">
+          Needs one Claude Code hook. Run <code className="font-mono">fleetperch init</code> in a terminal: it shows the change and asks before writing it. Then start a new Claude Code session.
+        </p>
+      )}
+      <div className="divide-y divide-line border-t border-line">
+        <NotifyRow
+          title="Answer permission prompts from the dashboard"
+          meta="When Claude Code asks for permission, the request shows in the Inbox and on the session with Allow and Deny. Nothing is ever allowed automatically."
+          checked={a.enabled}
+          busy={change.isPending}
+          onChange={(v) => change.mutate({ enabled: v })}
+        />
+        <div className={cx("flex items-center gap-3 px-4 py-3", !a.enabled && "opacity-50")}>
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-medium text-fg">Wait for an answer</p>
+            <p className="mt-0.5 text-xs text-fg-3">After this, the prompt goes back to the terminal and Claude Code asks there as usual. If you're at the terminal, a short wait keeps it snappy.</p>
+          </div>
+          <select
+            value={a.wait_secs}
+            disabled={!a.enabled || change.isPending}
+            onChange={(e) => change.mutate({ wait_secs: Number(e.target.value) })}
+            aria-label="Wait for an answer"
+            className="h-7 rounded-md border border-line bg-sunken px-2 text-xs text-fg focus:border-accent/60 focus:outline-none"
+          >
+            {a.wait_choices.map((s) => (
+              <option key={s} value={s}>
+                {fmt(s)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <ul className="space-y-1.5 border-t border-line px-4 py-3 text-xs text-fg-2">
+        <Check>If you don't answer in time, or FleetPerch isn't running, Claude Code asks in the terminal. Answering there clears it here.</Check>
+        <Check>"Always allow" buttons add the rule Claude Code itself suggests, the same as choosing it in the terminal.</Check>
+        <Check>Questions to you (AskUserQuestion, plan approval) always stay in the terminal.</Check>
+      </ul>
+      {change.isError && <p className="px-4 pb-3 text-xs text-crit-fg">Couldn't save. Is the FleetPerch daemon running?</p>}
     </Card>
   );
 }

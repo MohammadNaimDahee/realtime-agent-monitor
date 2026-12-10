@@ -18,6 +18,36 @@ const CLAUDE_EVENTS: &[&str] = &[
     "SubagentStop",
 ];
 
+/// The permission-prompt hook. It returns at once unless the user turned on "Answer approvals
+/// from the dashboard"; then it waits at most the chosen time (up to 300 s), so this timeout
+/// only has to outlast that. No `onFailure`: a failure or timeout means "no decision", and
+/// Claude Code shows its own prompt.
+const PERMISSION_EVENT: &str = "PermissionRequest";
+const PERMISSION_TIMEOUT_SECS: u32 = 330;
+
+fn permission_entry(command: &str) -> Value {
+    json!({
+        "matcher": "*",
+        "hooks": [{
+            "type": "command",
+            "command": command,
+            "timeout": PERMISSION_TIMEOUT_SECS,
+            "statusMessage": format!("Also asking in {}", brand::NAME),
+        }]
+    })
+}
+
+/// Read-only: is our PermissionRequest hook in Claude Code's user settings?
+pub fn permission_hook_installed() -> bool {
+    let Some(path) = claude_settings_path() else {
+        return false;
+    };
+    read_json(&path)
+        .ok()
+        .and_then(|v| v.get("hooks")?.get(PERMISSION_EVENT)?.as_array().cloned())
+        .is_some_and(|arr| arr.iter().any(is_ours))
+}
+
 fn claude_settings_path() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -70,6 +100,13 @@ pub fn add_claude_hooks(mut settings: Value, command: &str) -> Value {
         arr.retain(|e| !is_ours(e));
         arr.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }));
     }
+    let list = hooks.entry(PERMISSION_EVENT).or_insert_with(|| json!([]));
+    if !list.is_array() {
+        *list = json!([]);
+    }
+    let arr = list.as_array_mut().expect("array");
+    arr.retain(|e| !is_ours(e));
+    arr.push(permission_entry(command));
     settings
 }
 
@@ -182,6 +219,18 @@ pub fn install(yes: bool) -> Result<()> {
             &json!({ "hooks": [{ "type": "command", "command": hook_command()?, "timeout": 5 }] })
         )?
     );
+    println!(
+        "Plus a {PERMISSION_EVENT} hook, so you can answer permission prompts from the dashboard.\n\
+         It does nothing until you turn that on in Settings. When on, it waits for your answer\n\
+         up to the time you chose, then Claude Code asks in the terminal as usual. It never\n\
+         allows anything by itself:"
+    );
+    println!(
+        "{}\n",
+        serde_json::to_string_pretty(
+            &json!({ PERMISSION_EVENT: [permission_entry(&hook_command()?)] })
+        )?
+    );
     if !yes && !confirm("Apply this change?") {
         println!("No changes made.");
         return Ok(());
@@ -234,6 +283,13 @@ mod tests {
         let stop = once["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2, "user's own Stop hook kept");
         assert_eq!(stop[0]["hooks"][0]["command"], "say done");
+        let perm = once["hooks"]["PermissionRequest"].as_array().unwrap();
+        assert_eq!(perm.len(), 1);
+        assert_eq!(perm[0]["matcher"], "*");
+        assert!(
+            perm[0]["hooks"][0].get("onFailure").is_none(),
+            "failure must not deny"
+        );
         // Keys keep their original order (serde_json preserve_order).
         assert_eq!(once.as_object().unwrap().keys().next().unwrap(), "model");
     }

@@ -32,6 +32,7 @@ import { BarList } from "../components/charts";
 import { EventDetail, EventRow } from "../components/EventView";
 import { AlertExpand, ExpandChevron, useExpanded } from "../components/AlertItem";
 import { AvailableTools } from "../components/ToolAccess";
+import { SessionApprovals, usePendingApprovals } from "../components/Approvals";
 
 type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "tools" | "activity";
 
@@ -110,7 +111,8 @@ function TabBtn({ id, tab, setTab, label, count }: { id: Tab; tab: Tab; setTab: 
 function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }) {
   const qc = useQueryClient();
   const attention = useQuery({ queryKey: keys.attentionOpen, queryFn: () => api.attention("open") });
-  const mine = (attention.data ?? []).filter((a) => a.session_id === s.id).sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || b.ts - a.ts);
+  const waiting = new Set((usePendingApprovals().data ?? []).map((p) => p.id));
+  const mine = (attention.data ?? []).filter((a) => a.session_id === s.id && !waiting.has(a.event_id)).sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || b.ts - a.ts);
   const dismiss = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "dismiss" | "resolve" | "reopen" }) => api.setAttention(id, action),
     onSuccess: (a) => qc.setQueryData<Attention[]>(keys.attentionOpen, (old) => old?.filter((x) => x.id !== a.id)),
@@ -182,6 +184,7 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
         <Metric label="Tokens" value={compact(s.tokens_in + s.cache_read + s.cache_write + s.tokens_out)} sub={`${compact(s.tokens_out)} out`} />
       </dl>
 
+      <SessionApprovals sessionId={s.id} />
       {mine.length > 0 && (
         <div className="mt-3 space-y-1.5">
           {mine.slice(0, 3).map((x) => (

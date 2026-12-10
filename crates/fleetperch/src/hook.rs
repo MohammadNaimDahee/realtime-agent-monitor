@@ -1,5 +1,8 @@
 //! `fleetperch hook <agent>`: invoked by an agent's hook system with a JSON payload on stdin.
-//! Must be fast and must never break the agent: it always exits 0 and prints nothing.
+//! Must be fast and must never break the agent: it always exits 0. It prints nothing, except
+//! for a permission prompt the user answered in the dashboard: then it prints that decision.
+//! A permission prompt may wait (only when the user turned dashboard approvals on); every
+//! failure, timeout or missing daemon prints nothing, so the agent asks in the terminal.
 
 use crate::paths;
 use fleetperch_core::brand;
@@ -8,6 +11,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 const MAX_PAYLOAD: u64 = 4 * 1024 * 1024;
+/// Longer than the longest dashboard wait (300 s), shorter than the hook's own timeout (330 s).
+const PROMPT_READ_TIMEOUT: Duration = Duration::from_secs(320);
+const MAX_RESPONSE: u64 = 64 * 1024;
 
 pub fn run(agent: &str, data_dir: Option<&std::path::PathBuf>) {
     if let Err(e) = try_run(agent, data_dir) {
@@ -34,7 +40,19 @@ fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result
     let addr = SocketAddr::from(([127, 0, 0, 1], info.port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
     stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-    stream.set_read_timeout(Some(Duration::from_millis(1500)))?;
+    let is_prompt = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| {
+            v.get("hook_event_name")?
+                .as_str()
+                .map(|e| e == "PermissionRequest")
+        })
+        .unwrap_or(false);
+    stream.set_read_timeout(Some(if is_prompt {
+        PROMPT_READ_TIMEOUT
+    } else {
+        Duration::from_millis(1500)
+    }))?;
     let head = format!(
         "POST /api/hooks/{agent} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n{hdr}: {token}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
         port = info.port,
@@ -43,8 +61,50 @@ fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result
     );
     stream.write_all(head.as_bytes())?;
     stream.write_all(&body)?;
-    // Wait briefly for the response so the event is stored before the agent moves on.
-    let mut sink = [0u8; 256];
-    let _ = stream.read(&mut sink);
+    if !is_prompt {
+        // Wait briefly for the response so the event is stored before the agent moves on.
+        let mut sink = [0u8; 256];
+        let _ = stream.read(&mut sink);
+        return Ok(());
+    }
+    let mut resp = Vec::new();
+    stream.take(MAX_RESPONSE).read_to_end(&mut resp)?;
+    if let Some(decision) = decision_from_response(&resp) {
+        let mut out = std::io::stdout().lock();
+        out.write_all(decision.as_bytes())?;
+        out.flush()?;
+    }
     Ok(())
+}
+
+/// The decision JSON in a `200 OK` response from the daemon, if it holds one.
+fn decision_from_response(resp: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(resp).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    v.get("hookSpecificOutput")?.get("decision")?;
+    serde_json::to_string(&v).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decision_from_response;
+
+    #[test]
+    fn prints_only_a_real_decision() {
+        let ok = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}";
+        assert!(decision_from_response(ok).unwrap().contains("\"allow\""));
+        assert_eq!(
+            decision_from_response(b"HTTP/1.1 204 No Content\r\n\r\n"),
+            None
+        );
+        assert_eq!(
+            decision_from_response(b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}"),
+            None
+        );
+        assert_eq!(decision_from_response(b"garbage"), None);
+    }
 }

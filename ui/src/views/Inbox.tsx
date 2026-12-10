@@ -6,6 +6,7 @@ import type { Attention, Severity } from "../types";
 import { absTime, relTime, sessionTitle, SEVERITY_RANK, SEVERITY_STYLE } from "../format";
 import { eventHref, useHotkeys, useNow } from "../hooks";
 import { AlertExpand, ExpandChevron, useExpanded } from "../components/AlertItem";
+import { ApprovalList, usePendingApprovals } from "../components/Approvals";
 import { AgentMark, Button, Card, cx, Empty, Kbd, Segmented, SeverityBadge, SeverityIcon, Skeleton } from "../components/ui";
 
 type SevFilter = "all" | Severity;
@@ -20,6 +21,9 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
   const sessions = useQuery({ queryKey: keys.sessions, queryFn: api.sessions });
   const byId = useMemo(() => new Map((sessions.data ?? []).map((s) => [s.id, s])), [sessions.data]);
 
+  const pending = usePendingApprovals().data ?? [];
+  const waitingIds = new Set(pending.map((p) => p.id));
+
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: 0, critical: 0, high: 0, warn: 0, info: 0 };
     for (const a of items.data ?? []) {
@@ -33,8 +37,11 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
     () =>
       [...(items.data ?? [])]
         .filter((a) => sev === "all" || a.severity === sev)
+        // Prompts answerable here are shown as cards above, not twice.
+        .filter((a) => !(a.status === "open" && waitingIds.has(a.event_id)))
         .sort((a, b) => (mode === "open" ? SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] : 0) || b.ts - a.ts),
-    [items.data, sev, mode],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [items.data, sev, mode, pending.map((p) => p.id).join()],
   );
   useEffect(() => setCursor((c) => Math.min(c, Math.max(0, sorted.length - 1))), [sorted.length]);
 
@@ -87,6 +94,13 @@ export function Inbox({ onOpen }: { onOpen: (sessionId: string) => void }) {
             <Kbd>k</Kbd> move <Kbd>↵</Kbd> details <Kbd>g</Kbd> go to step <Kbd>o</Kbd> session <Kbd>r</Kbd> resolve <Kbd>e</Kbd> dismiss
           </span>
         </div>
+
+        {pending.length > 0 && (
+          <div className="mt-4">
+            <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-serious-fg">Waiting for your answer · {pending.length}</h2>
+            <ApprovalList items={pending} sessions={byId} />
+          </div>
+        )}
 
         <Card className="mt-4 overflow-hidden">
           {items.isLoading && (

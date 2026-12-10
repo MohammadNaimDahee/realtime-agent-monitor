@@ -2,6 +2,7 @@
 //! Defenses: Host allow-list (DNS rebinding), Origin check (cross-site requests),
 //! per-install token for mutating endpoints (injected into the served dashboard page).
 
+use crate::approvals::{self, ApprovalPrefs, Approvals, Decision, PendingView};
 use crate::tailer::lock;
 use crate::{desktop_notify, ui};
 use axum::body::Bytes;
@@ -30,6 +31,9 @@ pub struct AppState {
     /// `false` when started with `--no-notify`: overrides the user's preference.
     pub notify_allowed: bool,
     notify_prefs: RwLock<NotifyPrefs>,
+    /// Permission prompts waiting for an answer from the dashboard.
+    pub approvals: Approvals,
+    approval_prefs: RwLock<ApprovalPrefs>,
     pub adapters: Vec<Box<dyn Adapter>>,
     /// Agents the user switched off in settings (mirrors the store).
     disabled: RwLock<BTreeSet<String>>,
@@ -49,10 +53,15 @@ impl AppState {
         import_days: u64,
     ) -> Self {
         let (live, _) = broadcast::channel(4096);
-        let (disabled, notify_prefs) = {
+        let (disabled, notify_prefs, approval_prefs) = {
             let s = lock(&store);
             let prefs = s.setting(NOTIFY_KEY).ok().flatten().unwrap_or_default();
-            (s.scope().agents_off.clone(), prefs)
+            let ap = s
+                .setting(approvals::PREFS_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            (s.scope().agents_off.clone(), prefs, ap)
         };
         Self {
             disabled: RwLock::new(disabled),
@@ -63,6 +72,8 @@ impl AppState {
             port,
             notify_allowed: notify,
             notify_prefs: RwLock::new(notify_prefs),
+            approvals: Approvals::default(),
+            approval_prefs: RwLock::new(approval_prefs),
             adapters: fleetperch_adapters::all(),
             last_notified: Mutex::new(HashMap::new()),
         }
@@ -90,6 +101,7 @@ impl AppState {
         for s in out.sessions {
             send(LiveMessage::Session(s));
         }
+        self.cancel_answered_prompts(&out.events);
         for e in out.events {
             if e.kind != fleetperch_core::EventKind::Usage {
                 send(LiveMessage::Event(e));
@@ -100,6 +112,46 @@ impl AppState {
                 self.maybe_notify(&a);
             }
             send(LiveMessage::Attention(a));
+        }
+    }
+
+    pub fn approval_prefs(&self) -> ApprovalPrefs {
+        *self
+            .approval_prefs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A prompt answered in the terminal stops waiting for the dashboard: the session started a
+    /// new turn or finished one, or the very tool that was waiting produced its result.
+    fn cancel_answered_prompts(&self, events: &[fleetperch_core::Event]) {
+        use fleetperch_core::EventKind as K;
+        for e in events {
+            if !self.approvals.has_session(&e.session_id) {
+                continue;
+            }
+            match e.kind {
+                K::Prompt | K::Idle | K::SessionEnd => {
+                    self.approvals.session_moved_on(&e.session_id, e.ts);
+                }
+                K::ToolResult => {
+                    let Some(parent) = e.parent_id.as_deref() else {
+                        continue;
+                    };
+                    let call = lock(&self.store).event(parent).ok().flatten();
+                    if let Some((call, _)) = call {
+                        for p in self.approvals.list() {
+                            if p.session_id == e.session_id
+                                && e.ts > p.created
+                                && same_call(&call.payload, &p.tool, &p.input)
+                            {
+                                self.approvals.drop_one(&p.id);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -153,6 +205,9 @@ pub fn router(state: Shared) -> Router {
         .route("/settings", get(settings))
         .route("/subagents/counts", get(subagent_counts))
         .route("/settings/project", get(project_settings))
+        .route("/approvals", get(list_approvals))
+        .route("/approvals/settings", post(set_approval_prefs))
+        .route("/approvals/{id}", post(decide_approval))
         .route("/notifications", post(set_notifications))
         .route("/notifications/test", post(test_notification))
         .route("/scope", post(set_scope))
@@ -536,6 +591,7 @@ async fn settings(State(st): State<Shared>) -> ApiResult {
         "version": env!("CARGO_PKG_VERSION"),
         "port": st.port,
         "notifications": notifications_json(&st),
+        "approvals": approvals_json(&st),
         "import_days": st.import_days,
     }))
     .into_response())
@@ -795,10 +851,188 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
     let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };
-    let batch: Batch = adapter.handle_hook(&payload, now_ms());
-    let out = with_store(&st, move |s| s.ingest(batch, now_ms())).await?;
+    let now = now_ms();
+    let mut batch: Batch = adapter.handle_hook(&payload, now);
+    let sid = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    // Claude Code also sends a "needs your permission" Notification for a prompt we already
+    // hold: don't raise it twice.
+    if payload.get("hook_event_name").and_then(Value::as_str) == Some("Notification")
+        && st.approvals.has_session(&sid)
+    {
+        batch
+            .events
+            .retain(|e| e.kind != fleetperch_core::EventKind::PermissionRequest);
+    }
+    let prompt_id = batch
+        .events
+        .iter()
+        .find(|e| e.kind == fleetperch_core::EventKind::PermissionRequest)
+        .map(|e| e.id.clone());
+    let out = with_store(&st, move |s| s.ingest(batch, now)).await?;
     st.publish(out);
-    Ok(StatusCode::NO_CONTENT.into_response())
+
+    let prefs = st.approval_prefs();
+    let (Some(id), true, true) = (prompt_id, prefs.enabled, approvals::answerable(&payload)) else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    // Hold the prompt for the dashboard. Every path except a user's decision returns no body,
+    // and Claude Code then shows its own prompt.
+    let wait = std::time::Duration::from_secs(u64::from(prefs.wait_secs()));
+    let rx = st.approvals.park(PendingView {
+        id: id.clone(),
+        session_id: sid,
+        agent: adapter.id().to_owned(),
+        tool: payload
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or("tool")
+            .to_owned(),
+        input: payload.get("tool_input").cloned().unwrap_or(Value::Null),
+        suggestions: approvals::suggestions(&payload),
+        subagent: payload
+            .get("agent_type")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        created: now,
+        expires: now + i64::try_from(wait.as_millis()).unwrap_or(i64::MAX),
+    });
+    match tokio::time::timeout(wait, rx).await {
+        Ok(Ok(decision)) => Ok(Json(decision.claude_output()).into_response()),
+        _ => {
+            st.approvals.drop_one(&id);
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+    }
+}
+
+/// Does a recorded tool call match the prompt that was waiting (same tool, same target)?
+fn same_call(call: &Value, tool: &str, input: &Value) -> bool {
+    let called = call
+        .get("tool")
+        .and_then(Value::as_str)
+        .or_else(|| call.get("name").and_then(Value::as_str));
+    if called.is_some_and(|c| c != tool) {
+        return false;
+    }
+    let pick = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    if let Some(cmd) = pick(input, "command") {
+        return pick(call, "command").as_deref() == Some(cmd.as_str());
+    }
+    if let Some(path) = pick(input, "file_path") {
+        return pick(call, "path").as_deref() == Some(path.as_str())
+            || call
+                .get("input")
+                .and_then(|i| i.get("file_path"))
+                .and_then(Value::as_str)
+                == Some(path.as_str());
+    }
+    called.is_some()
+}
+
+fn approvals_json(st: &AppState) -> Value {
+    let p = st.approval_prefs();
+    json!({
+        "enabled": p.enabled,
+        "wait_secs": p.wait_secs(),
+        "wait_choices": approvals::WAIT_CHOICES,
+        // Read-only check of Claude Code's settings: is our PermissionRequest hook there?
+        "hook_installed": crate::init::permission_hook_installed(),
+    })
+}
+
+async fn list_approvals(State(st): State<Shared>) -> Json<Vec<PendingView>> {
+    Json(st.approvals.list())
+}
+
+#[derive(Deserialize)]
+struct ApprovalPrefsChange {
+    enabled: Option<bool>,
+    wait_secs: Option<u32>,
+}
+
+async fn set_approval_prefs(State(st): State<Shared>, body: Bytes) -> ApiResult {
+    let Ok(c) = serde_json::from_slice::<ApprovalPrefsChange>(&body) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    let mut next = st.approval_prefs();
+    if let Some(v) = c.enabled {
+        next.enabled = v;
+    }
+    if let Some(v) = c.wait_secs {
+        if !approvals::WAIT_CHOICES.contains(&v) {
+            return Ok(StatusCode::BAD_REQUEST.into_response());
+        }
+        next.wait_secs = v;
+    }
+    with_store(&st, move |s| s.set_setting(approvals::PREFS_KEY, &next)).await?;
+    *st.approval_prefs.write().unwrap_or_else(|e| e.into_inner()) = next;
+    Ok(Json(approvals_json(&st)).into_response())
+}
+
+#[derive(Deserialize)]
+struct DecisionRequest {
+    /// "allow" or "deny".
+    decision: String,
+    /// Index into the prompt's suggestions: allow and remember this rule.
+    #[serde(default)]
+    rule: Option<usize>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// Answer a waiting permission prompt.
+async fn decide_approval(
+    State(st): State<Shared>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult {
+    let Ok(r) = serde_json::from_slice::<DecisionRequest>(&body) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    let Some(view) = st.approvals.list().into_iter().find(|p| p.id == id) else {
+        // Already answered, timed out, or answered in the terminal.
+        return Ok(StatusCode::GONE.into_response());
+    };
+    let decision = match r.decision.as_str() {
+        "allow" => {
+            let rule = match r.rule {
+                Some(i) => match view.suggestions.get(i) {
+                    Some(s) => Some(s.clone()),
+                    None => return Ok(StatusCode::BAD_REQUEST.into_response()),
+                },
+                None => None,
+            };
+            Decision::Allow { rule }
+        }
+        "deny" => Decision::Deny {
+            message: r
+                .message
+                .map(|m| fleetperch_core::truncate_chars(m.trim(), 500))
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| format!("Denied from the {} dashboard.", brand::NAME)),
+        },
+        _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
+    };
+    if st.approvals.decide(&id, decision).is_none() {
+        return Ok(StatusCode::GONE.into_response());
+    }
+    // The alert is handled: move it out of the inbox.
+    let att = format!("{id}#attention.waiting:0");
+    if let Some(a) = with_store(&st, move |s| {
+        s.set_attention_status(&att, fleetperch_core::AttentionStatus::Resolved)
+    })
+    .await?
+    {
+        st.publish(IngestOutcome {
+            attention: vec![a],
+            ..Default::default()
+        });
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 async fn ws(State(st): State<Shared>, upgrade: WebSocketUpgrade, _h: HeaderMap) -> Response {
@@ -834,6 +1068,33 @@ async fn client(mut socket: WebSocket, st: Shared) {
 #[cfg(test)]
 mod tests {
     use super::NotifyPrefs;
+
+    #[test]
+    fn same_call_matches_tool_and_target() {
+        use serde_json::json;
+        let call = json!({ "tool": "Bash", "command": "npm test" });
+        assert!(super::same_call(
+            &call,
+            "Bash",
+            &json!({ "command": "npm test" })
+        ));
+        assert!(!super::same_call(
+            &call,
+            "Bash",
+            &json!({ "command": "rm -rf x" })
+        ));
+        assert!(!super::same_call(
+            &call,
+            "Write",
+            &json!({ "command": "npm test" })
+        ));
+        let edit = json!({ "tool": "Edit", "path": "/p/a.rs" });
+        assert!(super::same_call(
+            &edit,
+            "Edit",
+            &json!({ "file_path": "/p/a.rs" })
+        ));
+    }
 
     #[test]
     fn notify_prefs_default_on_and_fill_missing_fields() {
