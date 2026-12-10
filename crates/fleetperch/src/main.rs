@@ -1,1 +1,314 @@
-fn main() {}
+//! FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents.
+
+mod desktop_notify;
+mod hook;
+mod init;
+mod paths;
+mod server;
+mod tailer;
+mod ui;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use fleetperch_core::brand;
+use fleetperch_core::store::Store;
+use notify::Watcher as _;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "fleetperch", version, about = brand::TAGLINE)]
+struct Cli {
+    /// Data directory (default: $FLEETPERCH_HOME or ~/.fleetperch).
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Start the monitor and open the dashboard.
+    Start {
+        #[arg(long, default_value_t = brand::DEFAULT_PORT)]
+        port: u16,
+        /// Don't open the browser.
+        #[arg(long)]
+        no_open: bool,
+        /// Import sessions active within this many days on first start.
+        #[arg(long, default_value_t = 3)]
+        import_days: u64,
+        /// Disable desktop notifications.
+        #[arg(long)]
+        no_notify: bool,
+    },
+    /// Import agent history from the last N days without starting the server.
+    Import {
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+    },
+    /// Set up agent hooks (asks before changing anything).
+    Init {
+        /// Apply without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Remove FleetPerch's agent hooks.
+    Uninstall {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Show whether the monitor is running and which agents are detected.
+    Status,
+    /// Receive a hook payload on stdin (called by agents, not by people).
+    #[command(hide = true)]
+    Hook { agent: String },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if let Command::Hook { agent } = &cli.cmd {
+        // Hot path: no logging setup, no runtime.
+        hook::run(agent, cli.data_dir.as_ref());
+        return Ok(());
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("FLEETPERCH_LOG")
+                .unwrap_or_else(|_| "fleetperch=info,warn".into()),
+        )
+        .with_target(false)
+        .init();
+
+    match cli.cmd {
+        Command::Start {
+            port,
+            no_open,
+            import_days,
+            no_notify,
+        } => tokio::runtime::Runtime::new()?.block_on(start(
+            cli.data_dir,
+            port,
+            !no_open,
+            import_days,
+            !no_notify,
+        )),
+        Command::Import { days } => import(cli.data_dir, days),
+        Command::Init { yes } => init::install(yes),
+        Command::Uninstall { yes } => init::uninstall(yes),
+        Command::Status => status(cli.data_dir),
+        Command::Hook { .. } => unreachable!(),
+    }
+}
+
+fn open_store(data_dir: Option<&PathBuf>) -> Result<(PathBuf, Store)> {
+    let dir = paths::ensure_data_dir(data_dir)?;
+    let store = Store::open(&dir.join("fleetperch.db"))?;
+    Ok((dir, store))
+}
+
+fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
+    let (_, store) = open_store(data_dir.as_ref())?;
+    let store = Mutex::new(store);
+    for a in fleetperch_adapters::all() {
+        let files = tailer::scan(a.as_ref(), Some(Duration::from_secs(days * 86_400)));
+        let mut events = 0;
+        for f in &files {
+            match tailer::process_file(&store, a.as_ref(), f) {
+                Ok(o) => events += o.events.len(),
+                Err(e) => tracing::warn!("{}: {e:#}", f.display()),
+            }
+        }
+        println!(
+            "{}: {} files, {} new events",
+            a.display_name(),
+            files.len(),
+            events
+        );
+    }
+    Ok(())
+}
+
+fn status(data_dir: Option<PathBuf>) -> Result<()> {
+    let dir = paths::data_dir(data_dir.as_ref())?;
+    match paths::read_daemon_info(&dir) {
+        Some(i)
+            if std::net::TcpStream::connect_timeout(
+                &([127, 0, 0, 1], i.port).into(),
+                Duration::from_millis(300),
+            )
+            .is_ok() =>
+        {
+            println!(
+                "{} is running: http://127.0.0.1:{} (pid {})",
+                brand::NAME,
+                i.port,
+                i.pid
+            )
+        }
+        _ => println!(
+            "{} is not running. Start it with `{} start`.",
+            brand::NAME,
+            brand::BIN
+        ),
+    }
+    for a in fleetperch_adapters::all() {
+        println!(
+            "  {} {}",
+            if a.detect() { "✓" } else { "·" },
+            a.display_name()
+        );
+    }
+    Ok(())
+}
+
+async fn start(
+    data_dir: Option<PathBuf>,
+    port: u16,
+    open: bool,
+    import_days: u64,
+    notify_enabled: bool,
+) -> Result<()> {
+    let (dir, store) = open_store(data_dir.as_ref())?;
+    let token = paths::load_or_create_token(&dir)?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .with_context(|| {
+            format!(
+                "port {port} is in use. Is {} already running? Try `{} status`.",
+                brand::NAME,
+                brand::BIN
+            )
+        })?;
+    let port = listener.local_addr()?.port();
+    let store = Arc::new(Mutex::new(store));
+    let state = Arc::new(server::AppState::new(
+        store.clone(),
+        token,
+        port,
+        notify_enabled,
+    ));
+    paths::write_daemon_info(
+        &dir,
+        &paths::DaemonInfo {
+            port,
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        },
+    )?;
+
+    tokio::spawn(watch_logs(state.clone(), import_days));
+
+    let url = format!("http://127.0.0.1:{port}");
+    println!("{} is watching your agents: {url}", brand::NAME);
+    if open {
+        open_browser(&url);
+    }
+    axum::serve(listener, server::router(state))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    let _ = std::fs::remove_file(dir.join("daemon.json"));
+    Ok(())
+}
+
+/// Initial scan, then react to filesystem events, with a periodic rescan as a safety net
+/// (file watchers can miss events, e.g. on network filesystems or after sleep).
+async fn watch_logs(state: server::Shared, import_days: u64) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
+    let mut watcher =
+        match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                for p in ev.paths {
+                    let _ = tx.send(p);
+                }
+            }
+        }) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                tracing::warn!("file watching unavailable, falling back to polling: {e}");
+                None
+            }
+        };
+    for a in &state.adapters {
+        for root in a.log_roots() {
+            if root.exists() {
+                if let Some(w) = watcher.as_mut() {
+                    if let Err(e) = w.watch(&root, notify::RecursiveMode::Recursive) {
+                        tracing::warn!("cannot watch {}: {e}", root.display());
+                    }
+                }
+                tracing::info!("watching {} logs in {}", a.display_name(), root.display());
+            }
+        }
+    }
+
+    scan_all(&state, Some(Duration::from_secs(import_days * 86_400))).await;
+
+    let mut rescan = tokio::time::interval(Duration::from_secs(20));
+    rescan.tick().await;
+    loop {
+        tokio::select! {
+            Some(first) = rx.recv() => {
+                // Debounce: collect a burst of changes, then process each file once.
+                let mut set = HashSet::from([first]);
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                while let Ok(p) = rx.try_recv() {
+                    set.insert(p);
+                }
+                for p in set {
+                    process(&state, p).await;
+                }
+            }
+            _ = rescan.tick() => scan_all(&state, Some(Duration::from_secs(120))).await,
+        }
+    }
+}
+
+async fn scan_all(state: &server::Shared, max_age: Option<Duration>) {
+    for i in 0..state.adapters.len() {
+        let st = state.clone();
+        let files =
+            tokio::task::spawn_blocking(move || tailer::scan(st.adapters[i].as_ref(), max_age))
+                .await
+                .unwrap_or_default();
+        for f in files {
+            process(state, f).await;
+        }
+    }
+}
+
+async fn process(state: &server::Shared, path: PathBuf) {
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let Some(adapter) = tailer::owner(&st.adapters, &path) else {
+            return Ok(None);
+        };
+        tailer::process_file(&st.store, adapter, &path).map(Some)
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(out))) => state.publish(out),
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => tracing::warn!("tail error: {e:#}"),
+        Err(e) => tracing::warn!("tail task failed: {e}"),
+    }
+}
+
+fn open_browser(url: &str) {
+    let r = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if r.is_err() {
+        println!("Open {url} in your browser.");
+    }
+}

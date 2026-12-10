@@ -1,1 +1,53 @@
-pub mod placeholder {}
+//! Agent adapters. Each one turns an agent's raw records (session-log lines, hook payloads)
+//! into normalized [`fleetperch_core::Batch`]es. Adapters must never panic on input:
+//! unknown or malformed records are skipped.
+
+pub mod claude_code;
+pub mod codex;
+mod util;
+
+use fleetperch_core::Batch;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+pub trait Adapter: Send + Sync {
+    /// Stable identifier, used as the `agent` field and in `fleetperch hook <id>`.
+    fn id(&self) -> &'static str;
+
+    /// Human name for the UI and docs.
+    fn display_name(&self) -> &'static str;
+
+    /// Directories containing session logs to tail (may not exist).
+    fn log_roots(&self) -> Vec<PathBuf>;
+
+    /// Whether a file under a root is a session log this adapter parses.
+    fn is_log_file(&self, path: &Path) -> bool;
+
+    /// Parse one complete line of a session log. `ctx` is per-file state persisted
+    /// across restarts (starts as `Value::Null`).
+    fn parse_line(&self, path: &Path, line: &str, ctx: &mut Value) -> Batch;
+
+    /// Handle a hook payload sent by the agent through `fleetperch hook <id>`.
+    fn handle_hook(&self, _payload: &Value, _now: i64) -> Batch {
+        Batch::default()
+    }
+
+    /// Whether the agent appears to be installed on this machine.
+    fn detect(&self) -> bool {
+        self.log_roots()
+            .iter()
+            .any(|p| p.parent().is_some_and(Path::exists))
+    }
+}
+
+/// All built-in adapters.
+pub fn all() -> Vec<Box<dyn Adapter>> {
+    vec![
+        Box::new(claude_code::ClaudeCode::default()),
+        Box::new(codex::Codex::default()),
+    ]
+}
+
+pub fn by_id(id: &str) -> Option<Box<dyn Adapter>> {
+    all().into_iter().find(|a| a.id() == id)
+}

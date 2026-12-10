@@ -1,0 +1,2 @@
+Synthetic Claude Code transcript. Its structure mirrors real transcripts observed on Claude Code 2.x (macOS, 2026-12-10); all content is invented.
+It includes: an injected system-reminder, empty (redacted) thinking, one assistant message split over several lines (same `message.id`), Bash/Edit tool calls, an error tool result, a sidechain (subagent) read of `.env`, a turn_duration record, an unknown record type, a non-JSON line and a truncated last line.

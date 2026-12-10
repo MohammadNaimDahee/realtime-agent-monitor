@@ -68,7 +68,9 @@ impl EventKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     #[default]
@@ -208,9 +210,12 @@ pub struct SessionPatch {
     pub cwd: Option<String>,
     #[serde(default)]
     pub git_branch: Option<String>,
-    /// Only applied if the session has no title yet.
+    /// Only applied if the session has no title yet, unless `replace_title` is set.
     #[serde(default)]
     pub title: Option<String>,
+    /// The title is authoritative (e.g. the agent's own generated title) and replaces any existing one.
+    #[serde(default)]
+    pub replace_title: bool,
     #[serde(default)]
     pub source_path: Option<String>,
     /// Explicit status (from hooks); otherwise derived from events.

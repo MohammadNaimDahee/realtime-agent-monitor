@@ -139,7 +139,9 @@ impl Store {
     }
 
     fn migrate(&mut self) -> Result<()> {
-        let version: i64 = self.conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)
@@ -164,7 +166,7 @@ impl Store {
         for ev in batch.events.iter_mut() {
             ev.summary = redact::redact_str(&ev.summary);
             redact::redact_value(&mut ev.payload);
-            ensure_session(&tx, &ev.session_id, &ev.agent, ev.ts)?;
+            ensure_session(&tx, &ev.session_id, &ev.agent, ev.ts, ev.ts)?;
 
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO events (id, session_id, agent, parent_id, ts, kind, summary, payload, severity)
@@ -194,7 +196,10 @@ impl Store {
             }
 
             // Fresh activity resolves "waiting"/"finished" items for this session.
-            if !matches!(ev.kind, EventKind::Usage | EventKind::Idle | EventKind::PermissionRequest) {
+            if !matches!(
+                ev.kind,
+                EventKind::Usage | EventKind::Idle | EventKind::PermissionRequest
+            ) {
                 let mut stmt = tx.prepare_cached(
                     "UPDATE attention SET status = 'resolved'
                      WHERE session_id = ?1 AND status = 'open' AND auto_resolve = 1 AND ts <= ?2
@@ -272,7 +277,12 @@ impl Store {
     }
 
     /// Events of a session in order. `before_seq` pages backwards; returns ascending order.
-    pub fn events(&self, session_id: &str, before_seq: Option<i64>, limit: i64) -> Result<Vec<Event>> {
+    pub fn events(
+        &self,
+        session_id: &str,
+        before_seq: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Event>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT seq, id, session_id, agent, parent_id, ts, kind, summary, payload, severity FROM events
              WHERE session_id = ?1 AND kind != 'usage' AND seq < ?2
@@ -293,16 +303,25 @@ impl Store {
             "SELECT id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve
              FROM attention WHERE (?1 IS NULL OR status = ?1) ORDER BY ts DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![status.map(|s| s.as_str()), limit], attention_from_row)?;
+        let rows = stmt.query_map(
+            params![status.map(|s| s.as_str()), limit],
+            attention_from_row,
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn set_attention_status(&self, id: &str, status: AttentionStatus) -> Result<Option<Attention>> {
+    pub fn set_attention_status(
+        &self,
+        id: &str,
+        status: AttentionStatus,
+    ) -> Result<Option<Attention>> {
         let mut stmt = self.conn.prepare_cached(
             "UPDATE attention SET status = ?2 WHERE id = ?1
              RETURNING id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve",
         )?;
-        Ok(stmt.query_row(params![id, status.as_str()], attention_from_row).optional()?)
+        Ok(stmt
+            .query_row(params![id, status.as_str()], attention_from_row)
+            .optional()?)
     }
 
     /// Dismiss all open items (optionally for one session).
@@ -368,12 +387,26 @@ impl Store {
             .conn
             .prepare_cached("SELECT offset, ctx FROM tail_state WHERE path = ?1")?;
         let r = stmt
-            .query_row([path], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .query_row([path], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
             .optional()?;
-        Ok(r.map(|(o, c)| (o.max(0) as u64, serde_json::from_str(&c).unwrap_or(Value::Null))))
+        Ok(r.map(|(o, c)| {
+            (
+                o.max(0) as u64,
+                serde_json::from_str(&c).unwrap_or(Value::Null),
+            )
+        }))
     }
 
-    pub fn set_tail_state(&self, path: &str, adapter: &str, offset: u64, ctx: &Value, now: i64) -> Result<()> {
+    pub fn set_tail_state(
+        &self,
+        path: &str,
+        adapter: &str,
+        offset: u64,
+        ctx: &Value,
+        now: i64,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO tail_state (path, adapter, offset, ctx, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(path) DO UPDATE SET offset = excluded.offset, ctx = excluded.ctx, updated_at = excluded.updated_at",
@@ -389,26 +422,28 @@ const SESSION_SELECT: &str = "SELECT s.id, s.agent, s.agent_version, s.model, s.
         (SELECT COUNT(*) FROM attention a WHERE a.session_id = s.id AND a.status = 'open')
     FROM sessions s";
 
-fn ensure_session(tx: &Connection, id: &str, agent: &str, ts: i64) -> Result<()> {
+/// Create the session row if missing. `last` is 0 when the creating record has no timestamp,
+/// so undated metadata (e.g. a title record) never makes an old session look recently active.
+fn ensure_session(tx: &Connection, id: &str, agent: &str, started: i64, last: i64) -> Result<()> {
     tx.execute(
-        "INSERT OR IGNORE INTO sessions (id, agent, started_at, last_event_at) VALUES (?1, ?2, ?3, ?3)",
-        params![id, agent, ts],
+        "INSERT OR IGNORE INTO sessions (id, agent, started_at, last_event_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, agent, started, last],
     )?;
     Ok(())
 }
 
 fn upsert_session(tx: &Connection, p: &SessionPatch, now: i64) -> Result<()> {
     let ts = p.ts.unwrap_or(now);
-    ensure_session(tx, &p.id, &p.agent, ts)?;
+    ensure_session(tx, &p.id, &p.agent, ts, p.ts.unwrap_or(0))?;
     tx.execute(
         "UPDATE sessions SET
             agent_version = COALESCE(?2, agent_version),
             model         = COALESCE(?3, model),
             cwd           = COALESCE(?4, cwd),
             git_branch    = COALESCE(?5, git_branch),
-            title         = COALESCE(title, ?6),
+            title         = CASE WHEN ?9 AND ?6 IS NOT NULL THEN ?6 ELSE COALESCE(title, ?6) END,
             source_path   = COALESCE(?7, source_path),
-            started_at    = MIN(started_at, ?8)
+            started_at    = CASE WHEN ?10 THEN MIN(started_at, ?8) ELSE started_at END
          WHERE id = ?1",
         params![
             p.id,
@@ -416,9 +451,13 @@ fn upsert_session(tx: &Connection, p: &SessionPatch, now: i64) -> Result<()> {
             p.model,
             p.cwd,
             p.git_branch,
-            p.title.as_deref().map(|t| crate::truncate_chars(&redact::redact_str(t), 120)),
+            p.title
+                .as_deref()
+                .map(|t| crate::truncate_chars(&redact::redact_str(t), 120)),
             p.source_path,
-            ts
+            ts,
+            p.replace_title,
+            p.ts.is_some()
         ],
     )?;
     if let Some(status) = p.status {
@@ -566,9 +605,27 @@ mod tests {
         let b = Batch {
             sessions: vec![p],
             events: vec![
-                ev("a", now, EventKind::Prompt, "fix the bug", json!({"text": "fix the bug"})),
-                ev("b", now + 1, EventKind::CommandExec, "cargo test", json!({"command": "cargo test"})),
-                ev("u", now + 2, EventKind::Usage, "", json!({"input": 10, "output": 5, "context": 100})),
+                ev(
+                    "a",
+                    now,
+                    EventKind::Prompt,
+                    "fix the bug",
+                    json!({"text": "fix the bug"}),
+                ),
+                ev(
+                    "b",
+                    now + 1,
+                    EventKind::CommandExec,
+                    "cargo test",
+                    json!({"command": "cargo test"}),
+                ),
+                ev(
+                    "u",
+                    now + 2,
+                    EventKind::Usage,
+                    "",
+                    json!({"input": 10, "output": 5, "context": 100}),
+                ),
             ],
         };
         let o1 = st.ingest(b.clone(), now).unwrap();
@@ -582,7 +639,36 @@ mod tests {
         assert_eq!(s.tokens_out, 5);
         assert_eq!(s.context_tokens, 100);
         assert_eq!(s.title.as_deref(), Some("fix the bug"));
-        assert_eq!(st.events("s1", None, 100).unwrap().len(), 2, "usage hidden from timeline");
+        assert_eq!(
+            st.events("s1", None, 100).unwrap().len(),
+            2,
+            "usage hidden from timeline"
+        );
+    }
+
+    #[test]
+    fn undated_patch_does_not_make_history_look_live() {
+        let mut st = Store::open_in_memory().unwrap();
+        let now = 10_000_000_000;
+        let old = now - 86_400_000;
+        let mut title = SessionPatch::new("s1", "test");
+        title.title = Some("t".into());
+        title.replace_title = true;
+        st.ingest(
+            Batch {
+                sessions: vec![title],
+                events: vec![
+                    ev("a", old, EventKind::Prompt, "p", json!({})),
+                    ev("b", old + 1, EventKind::Idle, "done", json!({})),
+                ],
+            },
+            now,
+        )
+        .unwrap();
+        let s = st.session("s1").unwrap().unwrap();
+        assert_eq!(s.last_event_at, old + 1);
+        assert_eq!(s.started_at, old);
+        assert_eq!(s.status, SessionStatus::Idle);
     }
 
     #[test]
@@ -619,24 +705,42 @@ mod tests {
         st.ingest(
             Batch {
                 sessions: vec![],
-                events: vec![ev("old", now - LIVE_WINDOW_MS - 1, EventKind::PermissionRequest, "Bash", json!({}))],
+                events: vec![ev(
+                    "old",
+                    now - LIVE_WINDOW_MS - 1,
+                    EventKind::PermissionRequest,
+                    "Bash",
+                    json!({}),
+                )],
             },
             now,
         )
         .unwrap();
-        assert!(st.attention(Some(AttentionStatus::Open), 10).unwrap().is_empty());
+        assert!(st
+            .attention(Some(AttentionStatus::Open), 10)
+            .unwrap()
+            .is_empty());
 
         let o = st
             .ingest(
                 Batch {
                     sessions: vec![],
-                    events: vec![ev("p", now, EventKind::PermissionRequest, "Bash: rm x", json!({}))],
+                    events: vec![ev(
+                        "p",
+                        now,
+                        EventKind::PermissionRequest,
+                        "Bash: rm x",
+                        json!({}),
+                    )],
                 },
                 now,
             )
             .unwrap();
         assert_eq!(o.attention.len(), 1);
-        assert_eq!(st.session("s1").unwrap().unwrap().status, SessionStatus::Waiting);
+        assert_eq!(
+            st.session("s1").unwrap().unwrap().status,
+            SessionStatus::Waiting
+        );
 
         let o = st
             .ingest(
@@ -648,7 +752,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(o.attention[0].status, AttentionStatus::Resolved);
-        assert_eq!(st.session("s1").unwrap().unwrap().status, SessionStatus::Working);
+        assert_eq!(
+            st.session("s1").unwrap().unwrap().status,
+            SessionStatus::Working
+        );
     }
 
     #[test]
@@ -659,7 +766,13 @@ mod tests {
             .ingest(
                 Batch {
                     sessions: vec![],
-                    events: vec![ev("x", now, EventKind::CommandExec, "rm -rf ~", json!({"command": "rm -rf ~"}))],
+                    events: vec![ev(
+                        "x",
+                        now,
+                        EventKind::CommandExec,
+                        "rm -rf ~",
+                        json!({"command": "rm -rf ~"}),
+                    )],
                 },
                 now,
             )

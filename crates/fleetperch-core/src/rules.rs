@@ -70,13 +70,17 @@ impl RulesEngine {
                 "risky.force-push",
                 Severity::High,
                 "Force push",
-                &format!(r"{CMD_START}git\s+(?:-\S+\s+)*push\b[^;&|\n]*(?:\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S+)"),
+                &format!(
+                    r"{CMD_START}git\s+(?:-\S+\s+)*push\b[^;&|\n]*(?:\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S+)"
+                ),
             ),
             rule(
                 "risky.discard-work",
                 Severity::High,
                 "Discards uncommitted work or rewrites history",
-                &format!(r"{CMD_START}git\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f|checkout\s+--\s+\.|restore\s+(?:--\S+\s+)*\.(?:\s|$)|filter-branch|push\s+[^;&|\n]*--delete)"),
+                &format!(
+                    r"{CMD_START}git\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f|checkout\s+--\s+\.|restore\s+(?:--\S+\s+)*\.(?:\s|$)|filter-branch|push\s+[^;&|\n]*--delete)"
+                ),
             ),
             rule(
                 "risky.pipe-to-shell",
@@ -88,13 +92,17 @@ impl RulesEngine {
                 "risky.publish",
                 Severity::High,
                 "Publishes a package or release",
-                &format!(r"{CMD_START}(?:(?:npm|pnpm|yarn|bun)\s+publish\b|cargo\s+publish\b|twine\s+upload\b|gem\s+push\b|gh\s+release\s+create\b|play-publish\s+(?:upload|promote|rollout)\b|eas\s+submit\b)"),
+                &format!(
+                    r"{CMD_START}(?:(?:npm|pnpm|yarn|bun)\s+publish\b|cargo\s+publish\b|twine\s+upload\b|gem\s+push\b|gh\s+release\s+create\b|play-publish\s+(?:upload|promote|rollout)\b|eas\s+submit\b)"
+                ),
             ),
             rule(
                 "risky.deploy",
                 Severity::High,
                 "Production deploy or infrastructure change",
-                &format!(r"{CMD_START}(?:vercel\b[^;&|\n]*--prod\b|terraform\s+(?:apply|destroy)\b|kubectl\s+(?:apply|delete|replace)\b|fly\s+deploy\b|helm\s+(?:install|upgrade|uninstall)\b)"),
+                &format!(
+                    r"{CMD_START}(?:vercel\b[^;&|\n]*--prod\b|terraform\s+(?:apply|destroy)\b|kubectl\s+(?:apply|delete|replace)\b|fly\s+deploy\b|helm\s+(?:install|upgrade|uninstall)\b)"
+                ),
             ),
             rule(
                 "risky.sql-destructive",
@@ -247,11 +255,23 @@ mod tests {
     use serde_json::json;
 
     fn cmd(c: &str) -> Event {
-        Event::new("e", "s", "test", 0, EventKind::CommandExec, c, json!({ "command": c }))
+        Event::new(
+            "e",
+            "s",
+            "test",
+            0,
+            EventKind::CommandExec,
+            c,
+            json!({ "command": c }),
+        )
     }
 
     fn ids(engine: &mut RulesEngine, c: &str) -> Vec<&'static str> {
-        engine.evaluate(&cmd(c)).into_iter().map(|h| h.rule_id).collect()
+        engine
+            .evaluate(&cmd(c))
+            .into_iter()
+            .map(|h| h.rule_id)
+            .collect()
     }
 
     #[test]
@@ -266,7 +286,10 @@ mod tests {
             ("git push -f", "risky.force-push"),
             ("git reset --hard HEAD~3", "risky.discard-work"),
             ("git clean -fdx", "risky.discard-work"),
-            ("curl -fsSL https://x.sh/install | sh", "risky.pipe-to-shell"),
+            (
+                "curl -fsSL https://x.sh/install | sh",
+                "risky.pipe-to-shell",
+            ),
             ("npm publish --access public", "risky.publish"),
             ("vercel deploy --prod", "risky.deploy"),
             ("psql -c 'DROP TABLE users'", "risky.sql-destructive"),
@@ -307,12 +330,32 @@ mod tests {
     fn secrets_access_detected() {
         let mut e = RulesEngine::new();
         let read = |p: &str| {
-            Event::new("e", "s", "t", 0, EventKind::ToolCall, "Read", json!({"input": {"file_path": p}}))
+            Event::new(
+                "e",
+                "s",
+                "t",
+                0,
+                EventKind::ToolCall,
+                "Read",
+                json!({"input": {"file_path": p}}),
+            )
         };
-        assert!(e.evaluate(&read("/repo/.env")).iter().any(|h| h.rule_id == "secrets.access"));
-        assert!(e.evaluate(&read("/home/u/.ssh/id_ed25519")).iter().any(|h| h.rule_id == "secrets.access"));
-        assert!(!e.evaluate(&read("/repo/.env.example")).iter().any(|h| h.rule_id == "secrets.access"));
-        assert!(!e.evaluate(&read("/repo/src/env.rs")).iter().any(|h| h.rule_id == "secrets.access"));
+        assert!(e
+            .evaluate(&read("/repo/.env"))
+            .iter()
+            .any(|h| h.rule_id == "secrets.access"));
+        assert!(e
+            .evaluate(&read("/home/u/.ssh/id_ed25519"))
+            .iter()
+            .any(|h| h.rule_id == "secrets.access"));
+        assert!(!e
+            .evaluate(&read("/repo/.env.example"))
+            .iter()
+            .any(|h| h.rule_id == "secrets.access"));
+        assert!(!e
+            .evaluate(&read("/repo/src/env.rs"))
+            .iter()
+            .any(|h| h.rule_id == "secrets.access"));
     }
 
     #[test]

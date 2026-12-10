@@ -24,3 +24,4 @@ clap.workspace = true
 dirs.workspace = true
 rust-embed.workspace = true
 mime_guess.workspace = true
+getrandom.workspace = true
