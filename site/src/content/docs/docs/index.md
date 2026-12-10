@@ -33,7 +33,8 @@ Claude Code and Codex CLI work end to end. OpenCode and GitHub Copilot CLI are p
 ## What can it do?
 
 - [Attention inbox and rules](/docs/attention-inbox/): risky commands, secret-file reads, loops, approvals and finished turns, most severe first.
-- [Subagents](/docs/subagents/): every subagent run, with its task, what it did and what it reported back.
+- [Approve or deny from the dashboard](/docs/approvals/): answer Claude Code's permission prompts in FleetPerch; falls back to the terminal, never allows by itself.
+- [Subagents](/docs/subagents/): every subagent run, with its task, what it did, the tools it used and could use, and what it reported back.
 - [Choosing what to monitor](/docs/choosing-what-to-monitor/): switch off agents, subagents, projects or models, or mute a session.
 - [Privacy and security](/docs/privacy-security/): local-only on `127.0.0.1`, secrets redacted before storage, no telemetry.
 - [Alternatives and comparison](/docs/alternatives/): how FleetPerch relates to other ways of watching coding agents.

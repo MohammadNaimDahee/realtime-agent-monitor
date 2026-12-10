@@ -31,18 +31,33 @@ The rules favor precision over recall: a noisy inbox gets ignored.
 | Runs with sudo | Warn | Any `sudo` command |
 | World-writable permissions | Warn | `chmod 777`, `chmod -R 777` |
 | Repeated the same action 4 times | Warn | The same tool call, command or edit 4 times within the agent's last 10 actions |
+| Context is large: run /compact | Warn | A live session's context passes your threshold (200K tokens by default) |
 
 Template files such as `.env.example`, `.env.sample` and `.env.template`, and public keys (`*.pub`), are not flagged. Text inside heredocs (for example a script or a README the agent writes) is not treated as a command, so writing documentation that *mentions* `rm -rf` does not raise an alarm.
 
 ## How are items ordered and cleared?
 
 - Items are listed **most severe first**.
-- "Waiting for your approval" and "Finished its turn" **clear themselves** as soon as that session shows new activity.
+- Click an item to see **the full step** behind it: the whole command and its output, the full edit or the tool input, with a copy button. **Show in session** opens the session's Full activity at that exact step, highlighted. In the list, a notification or the Overview, a click jumps straight there.
+- "Waiting for your approval" and "Finished its turn" **clear themselves** as soon as that session shows new activity. "Context is large" clears once the session has compacted.
 - Everything else stays until you **resolve** or **dismiss** it. You can also dismiss all open items at once.
+
+With [dashboard approvals](/docs/approvals/) switched on, Claude Code's permission prompts appear above the list as cards you can answer: Allow once, Always allow, or Deny.
+
+## When should I run /compact?
+
+When a session's context grows large, the agent gets slower, costs more per step and is more likely to lose track of earlier details. FleetPerch adds **Context is large: run /compact** once the context of a live session passes your threshold, and notifies you. Type `/compact` in that session, ideally between tasks; you can say what to keep, for example `/compact keep the plan and open TODOs`. Choose the threshold (150K, 200K, 250K or 300K tokens) or switch the reminder off in **Settings → Notifications**.
 
 ## Will I get a desktop notification?
 
-Yes, for items of **High** or **Critical** severity, such as an approval request, a force push or a secrets-file read. Notifications use the system notifier on macOS and Linux and contain the redacted item title and detail. Start with `fleetperch start --no-notify` to turn them off.
+Yes, on macOS and Linux, so you can keep the dashboard closed. In **Settings → Notifications**:
+
+- **When an agent needs you** (on by default): items of High or Critical severity, such as an approval request, a force push or a secrets-file read.
+- **When an agent finishes its turn** (off by default): handy when you step away while an agent works.
+- **When a session's context gets large:** the /compact reminder above.
+- **Send a test** checks that your system lets the notifications through.
+
+Notifications contain the redacted item title and detail, at most one per session every 15 seconds. `fleetperch start --no-notify` turns them off regardless of these settings.
 
 ## Can I write my own rules?
 
@@ -52,7 +67,7 @@ Not yet. User-defined rules in YAML (stored in `~/.fleetperch/rules/`) are plann
 
 ### Does FleetPerch block risky commands?
 
-No. FleetPerch observes and flags; it does not block or change what an agent does. Blocking would only ever happen through a rule you set up explicitly, and no such rules exist yet.
+No. FleetPerch observes and flags; it does not block or change what an agent does on its own. The one exception is your own choice: with [dashboard approvals](/docs/approvals/) on, you can deny a Claude Code permission prompt from the dashboard.
 
 ### Why did a command not get flagged?
 

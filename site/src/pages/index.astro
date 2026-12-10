@@ -25,8 +25,12 @@ const features = [
     body: 'What needs you now, most severe first: approvals, finished turns, errors, risky commands (rm -rf ~, git push --force, curl | sh, production deploys), secret-file reads and loops.',
   },
   {
+    title: 'Approve from the dashboard',
+    body: "Answer Claude Code's permission prompts in FleetPerch: Allow once, Always allow, or Deny with a reason. If you don't answer in time, Claude Code asks in the terminal. Nothing is ever allowed automatically.",
+  },
+  {
     title: 'Summary-first sessions',
-    body: 'Each session opens on the latest request and reply, turns, subagents, files changed, issues and tools. Full prompts and output load only when you open them.',
+    body: 'Each session opens on the latest request and reply, turns, subagents, files changed, commands, issues and tools, including every tool an agent could use. Click an alert to jump to the exact step.',
   },
   {
     title: 'Subagents',
@@ -34,7 +38,7 @@ const features = [
   },
   {
     title: 'Usage and tokens',
-    body: 'Tokens and context usage per session, agent, model and day, including input, output and cache tokens.',
+    body: 'Tokens and context usage per session, agent, model and day, including input, output and cache tokens, with a reminder to run /compact when a session gets too long.',
   },
   {
     title: 'Search',

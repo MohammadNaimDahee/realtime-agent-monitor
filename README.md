@@ -8,8 +8,11 @@ FleetPerch watches every AI coding agent on your machine and shows, as it happen
 
 - **What each agent was asked**, and what it answered (including its thinking, where the agent exposes it)
 - **Every tool call and shell command** it runs, and **every file it edits** (as diffs)
-- **What needs your attention now**: an agent waiting for approval, a finished turn, errors, risky commands (`rm -rf ~`, `git push --force`, `curl | sh`, production deploys), reads of secret files, and loops
-- **Subagents** each agent launches (e.g. Claude Code's `Explore` or your own agents): what each run was asked, what it did and what it reported back
+- **What needs your attention now**: an agent waiting for approval, a finished turn, errors, risky commands (`rm -rf ~`, `git push --force`, `curl | sh`, production deploys), reads of secret files, and loops. Click any alert to see the full command and jump to that exact step
+- **Approve or deny from the dashboard**: answer Claude Code's permission prompts in FleetPerch (Allow once, Always allow, Deny with a reason). If you don't answer in time, Claude Code asks in the terminal; nothing is ever allowed automatically
+- **Desktop notifications** on macOS and Linux when an agent needs you, optionally when it finishes, and a **reminder to run `/compact`** when a session's context grows past 200K tokens
+- **Subagents** each agent launches (e.g. Claude Code's `Explore` or your own agents): what each run was asked, what it did and what it reported back, with the same Summary / Files / Commands / Tools / Full activity views as a session
+- **Tools**: which tools each agent and subagent used, and every tool it could use (built-in and MCP, per server)
 - **Tokens and context usage** per session, agent, model and day
 - **Full-text search** across all of your agent history
 - **Your choice of what is monitored**: switch off whole agents, single subagents, project folders or models, or mute one session
@@ -72,7 +75,7 @@ Requirements: Rust (stable), Node 22+ and pnpm.
 ```sh
 pnpm -C ui install && pnpm -C ui build    # build the dashboard (embedded into the binary)
 cargo run --release -p fleetperch -- start  # opens http://127.0.0.1:7420
-cargo run --release -p fleetperch -- init   # optional: Claude Code hooks for approval/finish alerts
+cargo run --release -p fleetperch -- init   # optional: Claude Code hooks (instant alerts, dashboard approvals)
 ```
 
 To try the dashboard without your own sessions, generate demo logs:

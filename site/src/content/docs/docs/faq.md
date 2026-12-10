@@ -46,6 +46,14 @@ No. Codex CLI needs no changes at all. For Claude Code, hooks are optional; `fle
 
 FleetPerch puts "Waiting for your approval" at the top of its [attention inbox](/docs/attention-inbox/) and raises a desktop notification. For Claude Code this is instant when the optional hooks are installed; for Codex CLI it comes from the session file.
 
+### Can I approve or deny from FleetPerch instead of the terminal?
+
+Yes, for Claude Code. Switch on **Settings → Approvals** after running `fleetperch init`, and permission prompts appear in FleetPerch with Allow once, Always allow and Deny. If you don't answer in time, Claude Code asks in the terminal; FleetPerch never allows anything by itself. See [Approve or deny from the dashboard](/docs/approvals/).
+
+### Does FleetPerch remind me to compact a long session?
+
+Yes. When a live session's context passes 200K tokens (adjustable, or off, in Settings → Notifications), FleetPerch adds "Context is large: run /compact" to the inbox and notifies you. It clears by itself once the session has compacted.
+
 ### Does FleetPerch track token usage?
 
 Yes. The Usage page shows tokens (input, output and cache) per day, per agent and per model, and each session shows its context usage.

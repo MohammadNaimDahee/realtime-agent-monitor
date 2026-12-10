@@ -25,9 +25,11 @@ For **Codex CLI**, subagents appear in settings once Codex runs one.
 
 ## What does a subagent run show?
 
-- **The task** the main agent gave it
+Each run has the same views as a session: **Summary**, **Files**, **Commands**, **Tools** and **Full activity**.
+
+- **The task** the main agent gave it, and **the full report** it handed back
 - **Its activity:** tool calls, shell commands and file edits, with the same [attention rules](/docs/attention-inbox/) applied
-- **The report** it handed back
+- **Its tools:** the tools it used and, for Claude Code, every tool it *could* use in that run, with the used ones highlighted
 - A launch count per session in the session list
 
 ## Can I stop monitoring one subagent?

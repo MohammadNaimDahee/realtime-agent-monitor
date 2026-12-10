@@ -31,6 +31,8 @@ See [Getting started](/docs/getting-started/) for the full steps.
 | Subagent transcripts | `~/.claude/projects/<project>/<session-id>/subagents/agent-<id>.jsonl` plus `agent-<id>.meta.json` | Each subagent run, its type (e.g. `Explore`) and everything it did |
 | Subagent definitions | `~/.claude/agents/*.md` and `<project>/.claude/agents/*.md` | Names of your subagents, so you can switch one off before it first runs |
 | Hooks (optional) | `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Notification`, `Stop`, `SubagentStop` | Instant "waiting for approval" and "finished its turn" signals |
+| Permission hook (optional) | `PermissionRequest` | Lets you [answer permission prompts from the dashboard](/docs/approvals/); does nothing until you switch that on |
+| Available tools | `prompt_snapshot` and `deferred_tools_delta` records in the transcripts (tool names only) | Every tool the main agent and each subagent run could use, shown in the **Tools** tab |
 
 If you set `CLAUDE_CONFIG_DIR`, FleetPerch reads from that folder instead of `~/.claude`.
 
@@ -46,7 +48,15 @@ FleetPerch only **reads** transcripts. It writes to Claude Code's configuration 
 
 ## How do I get notified when Claude Code needs approval?
 
-Run `fleetperch init` once. It adds the `Notification` and `Stop` hooks (among the lifecycle hooks listed above), so the moment Claude Code waits for your permission or finishes its turn, the item appears at the top of the [attention inbox](/docs/attention-inbox/). Items of high severity, such as "Waiting for your approval", also raise a desktop notification. The hook command always exits 0 and prints nothing, so it never blocks Claude Code, even when FleetPerch is not running.
+Run `fleetperch init` once. It adds the `Notification` and `Stop` hooks (among the lifecycle hooks listed above), so the moment Claude Code waits for your permission or finishes its turn, the item appears at the top of the [attention inbox](/docs/attention-inbox/). Items of high severity, such as "Waiting for your approval", also raise a desktop notification. The hook command always exits 0, so it never blocks Claude Code, even when FleetPerch is not running.
+
+## Can I approve or deny from FleetPerch?
+
+Yes. `fleetperch init` also adds a `PermissionRequest` hook. Switch on **Settings → Approvals**, and Claude Code's permission prompts appear in FleetPerch with **Allow once**, **Always allow** and **Deny**. If you don't answer in time, Claude Code asks in the terminal as usual; FleetPerch never allows anything by itself. See [Approve or deny from the dashboard](/docs/approvals/).
+
+## Which tools could Claude Code use in a session?
+
+Open the session's **Tools** tab. It lists the tools the main agent and each subagent used, as bars, and every tool each could use, read from the transcript: built-in tools, and MCP tools grouped per server. Sessions started with `claude -p` don't record this.
 
 ## What does FleetPerch flag in Claude Code sessions?
 

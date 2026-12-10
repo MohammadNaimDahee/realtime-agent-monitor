@@ -47,11 +47,11 @@ Binding to `127.0.0.1` keeps other machines out, but a web page in your own brow
 
 - **Host allow-list:** requests whose `Host` header is not FleetPerch's own address are rejected, which stops DNS-rebinding attacks.
 - **Origin check:** HTTP and WebSocket requests from foreign origins are rejected.
-- **Per-install token:** every request that changes something requires the secret token from the data directory.
+- **Per-install token:** every request that changes something requires the secret token from the data directory. That includes answering a permission prompt from the dashboard.
 
 ## Does FleetPerch change my agents' configuration?
 
-Only when you ask. `fleetperch init` shows the exact change, asks for consent, backs up the original file, merges instead of overwriting, and writes atomically. `fleetperch uninstall` reverses it. Hooks always exit 0, so they never break or slow down an agent, even when FleetPerch is stopped. FleetPerch never writes to another tool's database.
+Only when you ask. `fleetperch init` shows the exact change, asks for consent, backs up the original file, merges instead of overwriting, and writes atomically. `fleetperch uninstall` reverses it. Hooks always exit 0, so they never break or slow down an agent, even when FleetPerch is stopped. The permission hook waits for an answer only if you switched on [dashboard approvals](/docs/approvals/), and gives no answer on any failure or timeout, so Claude Code then asks in the terminal: FleetPerch never allows anything by itself. FleetPerch never writes to another tool's database.
 
 ## Frequently asked questions
 

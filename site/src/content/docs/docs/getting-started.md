@@ -72,7 +72,7 @@ cargo run --release -p fleetperch -- init
 - writes a **timestamped backup** next to the file (`settings.json.fleetperch-backup-<time>`),
 - writes atomically, and is safe to run twice.
 
-It registers the `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Notification`, `Stop` and `SubagentStop` hooks. No hook runs on every tool call. Each hook calls `fleetperch hook claude-code`, which always exits 0 and prints nothing, so a stopped FleetPerch never blocks or slows Claude Code. Use `--yes` to apply without the prompt.
+It registers the `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Notification`, `Stop` and `SubagentStop` hooks, plus a `PermissionRequest` hook that lets you [approve or deny from the dashboard](/docs/approvals/) once you switch that on in Settings. No hook runs on every tool call. Each hook calls `fleetperch hook claude-code`, which always exits 0, so a stopped FleetPerch never blocks or slows Claude Code. Use `--yes` to apply without the prompt. Start a new Claude Code session afterwards: running sessions load hooks only when they start.
 
 ## Step 5: Remove the hooks when you want to
 
