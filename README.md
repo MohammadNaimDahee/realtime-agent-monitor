@@ -2,17 +2,44 @@
 
 > **FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot.**
 
+![FleetPerch overview: live sessions, agent activity and an attention inbox](docs/screenshots/overview.png)
+
 FleetPerch watches every AI coding agent on your machine and shows, as it happens:
 
 - **What each agent was asked**, and what it answered (including its thinking, where the agent exposes it)
 - **Every tool call and shell command** it runs, and **every file it edits** (as diffs)
 - **What needs your attention now**: an agent waiting for approval, a finished turn, errors, risky commands (`rm -rf ~`, `git push --force`, `curl | sh`, production deploys), reads of secret files, and loops
+- **Subagents** each agent launches (e.g. Claude Code's `Explore` or your own agents): what each run was asked, what it did and what it reported back
 - **Tokens and context usage** per session, agent, model and day
 - **Full-text search** across all of your agent history
+- **Your choice of what is monitored**: switch off whole agents, single subagents, project folders or models, or mute one session
 
 Everything stays on your machine. FleetPerch runs a small local daemon bound to `127.0.0.1`, stores data in SQLite under `~/.fleetperch`, **redacts secrets before anything is stored**, and sends no telemetry.
 
 > **Status: early development (v0.1).** Claude Code and Codex CLI work end to end: a live timeline, an attention inbox, search and token usage. OpenCode and GitHub Copilot CLI are next. Watch or star the repo to follow along.
+
+## Screenshots
+
+All screenshots use generated demo data (`scripts/demo/generate.py`), not real sessions.
+
+**A session at a glance.** The latest request and reply, turns, subagents, files changed, issues and tools. Full prompts and output load only when you open them.
+
+![Session summary](docs/screenshots/session.png)
+
+**Subagents.** Every subagent run, with its task, its commands and edits, and the report it handed back.
+
+![Subagent runs inside a session](docs/screenshots/subagents.png)
+
+**Inbox.** Risky commands, secret-file reads, loops and finished turns, most severe first.
+
+![Attention inbox](docs/screenshots/inbox.png)
+
+<table>
+<tr>
+<td width="50%"><b>Usage.</b> Tokens per day, agent and model.<br><img src="docs/screenshots/usage.png" alt="Token usage by agent and model"></td>
+<td width="50%"><b>Settings.</b> Choose which agents, subagents, projects, models and sessions are monitored.<br><img src="docs/screenshots/settings.png" alt="Monitoring settings"></td>
+</tr>
+</table>
 
 ## Supported agents
 
@@ -46,6 +73,14 @@ Requirements: Rust (stable), Node 22+ and pnpm.
 pnpm -C ui install && pnpm -C ui build    # build the dashboard (embedded into the binary)
 cargo run --release -p fleetperch -- start  # opens http://127.0.0.1:7420
 cargo run --release -p fleetperch -- init   # optional: Claude Code hooks for approval/finish alerts
+```
+
+To try the dashboard without your own sessions, generate demo logs:
+
+```sh
+python3 scripts/demo/generate.py /tmp/fp-demo
+CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
+  cargo run --release -p fleetperch -- start --data-dir /tmp/fp-demo/data --port 7498
 ```
 
 Other commands: `fleetperch status`, `fleetperch import --days 30` (backfill history), `fleetperch uninstall` (removes the hooks).
