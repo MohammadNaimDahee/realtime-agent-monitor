@@ -80,6 +80,23 @@ If a build fails, the release is never created. Fix the problem, delete the tag
    `brew install MohammadNaimDahee/tap/fleetperch`. Homebrew users upgrade with
    `brew upgrade`, not `fleetperch update`.
 
+## Publishing to crates.io (manual)
+
+`cargo install fleetperch` needs the three crates on crates.io, in dependency order. The
+dashboard is not in git, so copy it into the crate first:
+
+```sh
+scripts/package-crate.sh                       # builds ui/ and copies it to crates/fleetperch/ui-dist
+cargo publish -p fleetperch-core
+cargo publish -p fleetperch-adapters
+cargo publish -p fleetperch --allow-dirty      # ui-dist/ is untracked on purpose
+rm -rf crates/fleetperch/ui-dist
+```
+
+Run `cargo login` once with a crates.io API token (scope: publish-new, publish-update).
+The workspace `version` and the `version` on the two path dependencies in the root
+`Cargo.toml` must match the release.
+
 ## Not set up yet
 
 These are tracked in the release skill:
@@ -87,5 +104,5 @@ These are tracked in the release skill:
 - macOS signing and notarization, and Windows signing
 - SBOMs and build provenance attestations
 - musl Linux builds
-- winget and scoop
-- the npm wrapper
+- winget and scoop (winget needs a PR to microsoft/winget-pkgs per release)
+- the npm wrapper (cargo-dist `npm` installer; needs an `NPM_TOKEN` secret)

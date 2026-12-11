@@ -3,6 +3,8 @@ name = "fleetperch-adapters"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "FleetPerch adapters: turn each AI coding agent's logs and hooks into normalized events."
 
 [dependencies]

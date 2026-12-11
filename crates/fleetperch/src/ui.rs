@@ -8,7 +8,9 @@ use fleetperch_core::brand;
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
-#[folder = "../../ui/dist"]
+// Set by build.rs: `ui-dist/` inside the crate when packaged for crates.io,
+// otherwise the workspace `ui/dist`.
+#[folder = "$FLEETPERCH_UI_DIST"]
 struct Assets;
 
 pub async fn serve(State(st): State<Shared>, uri: Uri) -> Response {

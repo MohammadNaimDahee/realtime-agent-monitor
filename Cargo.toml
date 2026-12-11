@@ -7,7 +7,7 @@ version = "0.2.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/MohammadNaimDahee/realtime-agent-monitor"
-homepage = "https://fleetperch.com"
+homepage = "https://mohammadnaimdahee.github.io/realtime-agent-monitor/"
 description = "FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot."
 
 [workspace.dependencies]
@@ -23,12 +23,12 @@ axum = { version = "0.8", features = ["ws"] }
 notify = "7"
 clap = { version = "4", features = ["derive"] }
 dirs = "5"
-rust-embed = "8"
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 mime_guess = "2"
 getrandom = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-fleetperch-core = { path = "crates/fleetperch-core" }
-fleetperch-adapters = { path = "crates/fleetperch-adapters" }
+fleetperch-core = { path = "crates/fleetperch-core", version = "0.2.1" }
+fleetperch-adapters = { path = "crates/fleetperch-adapters", version = "0.2.1" }
 
 [profile.release]
 lto = "thin"

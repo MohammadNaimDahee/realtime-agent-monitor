@@ -3,6 +3,8 @@ name = "fleetperch-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Core of FleetPerch: normalized agent event schema, SQLite store, redaction and attention rules."
 
 [dependencies]

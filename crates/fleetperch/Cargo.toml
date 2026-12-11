@@ -6,6 +6,10 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 homepage.workspace = true
+readme = "../../README.md"
+# `cargo publish` packages only this folder: scripts/package-crate.sh copies the
+# built dashboard into ui-dist/ first (it is git-ignored, so list it explicitly).
+include = ["src/**", "assets/**", "build.rs", "ui-dist/**", "Cargo.toml"]
 keywords = ["ai-agents", "claude-code", "codex", "monitoring", "observability"]
 categories = ["development-tools", "command-line-utilities"]
 

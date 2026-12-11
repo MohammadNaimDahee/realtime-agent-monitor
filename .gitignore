@@ -7,3 +7,4 @@ target/
 ui/dist/
 !ui/dist/.gitkeep
 *.tsbuildinfo
+crates/fleetperch/ui-dist/

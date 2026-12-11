@@ -1,8 +1,24 @@
-// Make sure the embedded UI folder exists so the crate builds before the dashboard is built.
+// Picks the dashboard folder that ui.rs embeds and makes sure it exists, so the
+// crate builds before the dashboard is built.
+//
+// - In the repo: `ui/dist` (built by `pnpm -C ui build`).
+// - From crates.io: `ui-dist/` inside the crate, copied in by scripts/package-crate.sh.
+use std::path::Path;
+
 fn main() {
-    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let packaged = manifest.join("ui-dist");
+    let workspace = manifest.join("../../ui/dist");
+    let dist = if packaged.join("index.html").exists() || !manifest.join("../../ui").exists() {
+        packaged
+    } else {
+        workspace
+    };
     if !dist.exists() {
         let _ = std::fs::create_dir_all(&dist);
     }
-    println!("cargo:rerun-if-changed=../../ui/dist");
+    let dist = dist.canonicalize().unwrap_or(dist);
+    println!("cargo:rustc-env=FLEETPERCH_UI_DIST={}", dist.display());
+    println!("cargo:rerun-if-changed={}", dist.display());
+    println!("cargo:rerun-if-changed=build.rs");
 }
