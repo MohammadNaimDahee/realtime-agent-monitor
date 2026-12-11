@@ -724,7 +724,7 @@ fn notifications_json(st: &AppState) -> Value {
         "on_finish": p.on_finish,
         // Started with --no-notify: the switches are saved but nothing is shown.
         "disabled_by_flag": !st.notify_allowed,
-        "supported": cfg!(any(target_os = "macos", target_os = "linux")),
+        "supported": desktop_notify::SUPPORTED,
     })
 }
 
@@ -764,7 +764,7 @@ async fn set_notifications(State(st): State<Shared>, body: Bytes) -> ApiResult {
 
 /// Show a sample notification so the user can check that the OS lets FleetPerch through.
 async fn test_notification(State(st): State<Shared>) -> ApiResult {
-    if !st.notify_allowed || !cfg!(any(target_os = "macos", target_os = "linux")) {
+    if !st.notify_allowed || !desktop_notify::SUPPORTED {
         return Ok(StatusCode::CONFLICT.into_response());
     }
     desktop_notify::send_text(

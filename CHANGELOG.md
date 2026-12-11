@@ -2,6 +2,16 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Desktop notifications on Windows (native toasts).
+
+### Changed
+
+- On Linux, notifications go straight to the desktop's notification service over D-Bus, so `notify-send` no longer has to be installed. `notify-send` remains the fallback.
+
 ## 0.2.0 - 2026-12-10
 
 The first release with ready-made downloads for macOS, Linux and Windows.

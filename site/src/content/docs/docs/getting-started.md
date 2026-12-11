@@ -45,7 +45,7 @@ cargo run --release -p fleetperch -- start  # opens http://127.0.0.1:7420
 
 - **Rust** (stable toolchain)
 - **Node.js 22+** and **pnpm** (only to build the dashboard)
-- Desktop notifications use the system notifier on macOS (`osascript`) and Linux (`notify-send`).
+- Desktop notifications appear on macOS, Windows and Linux. On Windows they arrive as toasts in the Action Center. On Linux they go through the desktop's notification service (GNOME and KDE on Ubuntu work as they are). Use **Settings → Notifications → Send a test** to check that your OS lets them through.
 
 ## Step 1: Get the source
 
