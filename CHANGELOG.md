@@ -6,6 +6,7 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 
 ### Added
 
+- **Agent graph.** The Subagents tab has a Graph view (open it from the subagent badge in the session list): the main agent, every subagent run (nested ones under the run that launched them), the tasks sent out, the reports handed back and Claude Code agent-to-agent messages (`SendMessage`), live. A subagent's report no longer counts as a new turn.
 - **Cursor support.** `fleetperch init` adds observe-only hooks to `~/.cursor/hooks.json` (merged, backed up, removed by `uninstall`): prompts, replies, thinking, shell commands, file edits, MCP calls, errors and finished turns, live. Never blocks or approves anything.
 - **Aider support.** Each repository's `.aider.chat.history.md` is followed live: prompts, replies, edits, commits, commands, errors, tokens and cost. Found in known project folders; add more with `fleetperch project-dirs add <dir>`.
 - **OpenCode support.** `fleetperch init` offers a small OpenCode plugin that streams sessions live; permission requests and questions land in the Inbox.

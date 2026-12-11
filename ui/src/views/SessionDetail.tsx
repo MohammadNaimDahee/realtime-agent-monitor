@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -36,23 +36,51 @@ import { AvailableTools } from "../components/ToolAccess";
 import { SessionApprovals, usePendingApprovals } from "../components/Approvals";
 import { attachResults } from "../events";
 import { ReplayTab } from "./Replay";
+import { runActive } from "../graph";
+
+const AgentGraph = lazy(() => import("../components/AgentGraph").then((m) => ({ default: m.AgentGraph })));
 
 type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "tools" | "activity" | "replay";
 
 const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "tools", "activity", "replay"];
 /** Tabs that load their own data and don't wait for the summary. */
 const STANDALONE: Tab[] = ["activity", "replay"];
+/** `#/sessions/<id>/graph` opens the Subagents tab on its graph. */
+const GRAPH = "graph";
+
+type SubView = "graph" | "list";
 
 export function SessionDetail({ session: s, now, initialTab, focusEvent }: { session: Session; now: number; initialTab?: string; focusEvent?: string }) {
   const valid = (t?: string): t is Tab => (TABS as string[]).includes(t ?? "");
-  const [tab, setTabState] = useState<Tab>(() => (valid(initialTab) ? initialTab : "summary"));
+  const [tab, setTabState] = useState<Tab>(() => (initialTab === GRAPH ? "subagents" : valid(initialTab) ? initialTab : "summary"));
+  const [subView, setSubViewState] = useState<SubView>(initialTab === GRAPH ? "graph" : "list");
   // Follow the address (#/sessions/<id>/<tab>) and keep it current, so a tab can be linked.
   useEffect(() => {
-    if (valid(initialTab)) setTabState(initialTab);
-  }, [initialTab]);
+    const follow = (t?: string) => {
+      if (t === GRAPH) {
+        setTabState("subagents");
+        setSubViewState("graph");
+      } else if (valid(t)) setTabState(t);
+    };
+    follow(initialTab);
+    // The route does not change when a tab was picked here (replaceState), so a second click on
+    // the session list's subagent badge only shows up as a hash change.
+    const prefix = `#/sessions/${encodeURIComponent(s.id)}/`;
+    const onHash = () => location.hash.startsWith(prefix) && follow(location.hash.slice(prefix.length).split("/")[0]);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [initialTab, s.id]);
+  const writeHash = (t: Tab, v: SubView) => {
+    const seg = t === "summary" ? "" : t === "subagents" && v === "graph" ? `/${GRAPH}` : `/${t}`;
+    history.replaceState(null, "", `#/sessions/${encodeURIComponent(s.id)}${seg}`);
+  };
   const setTab = (t: Tab) => {
     setTabState(t);
-    history.replaceState(null, "", `#/sessions/${encodeURIComponent(s.id)}${t === "summary" ? "" : `/${t}`}`);
+    writeHash(t, subView);
+  };
+  const setSubView = (v: SubView) => {
+    setSubViewState(v);
+    writeHash(tab, v);
   };
   const summary = useQuery({ queryKey: keys.summary(s.id), queryFn: () => api.summary(s.id) });
   const sm = summary.data;
@@ -82,7 +110,7 @@ export function SessionDetail({ session: s, now, initialTab, focusEvent }: { ses
         ) : (
           <>
             {tab === "summary" && sm && <SummaryTab s={s} sm={sm} now={now} goTurns={() => setTab("turns")} goFiles={() => setTab("files")} goSubagents={() => setTab("subagents")} goTools={() => setTab("tools")} />}
-            {tab === "subagents" && sm && <SubagentsTab s={s} sm={sm} now={now} />}
+            {tab === "subagents" && sm && <SubagentsTab s={s} sm={sm} now={now} view={subView} setView={setSubView} />}
             {tab === "turns" && sm && <TurnsTab s={s} sm={sm} now={now} />}
             {tab === "files" && sm && <FilesTab s={s} files={sm.files} now={now} />}
             {tab === "commands" && sm && <CommandsTab s={s} sm={sm} />}
@@ -686,11 +714,6 @@ function Chip({ children, icon, tone }: { children: React.ReactNode; icon?: Reac
   );
 }
 
-/** A run still has no report and was active in the last two minutes of a working session. */
-function runActive(r: SubagentRun, s: Session, now: number) {
-  return !r.outcome && displayStatus(s, now) === "working" && now - r.end < 120_000;
-}
-
 function RunStatus({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
   if (runActive(r, s, now))
     return (
@@ -703,39 +726,83 @@ function RunStatus({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
   return <span className="size-2 shrink-0 rounded-full bg-good" title="Finished" />;
 }
 
-function SubagentsTab({ s, sm, now }: { s: Session; sm: SessionSummary; now: number }) {
+function SubagentsTab({ s, sm, now, view, setView }: { s: Session; sm: SessionSummary; now: number; view: SubView; setView: (v: SubView) => void }) {
   const runs = [...sm.subagent_runs].reverse();
   const byName = new Map<string, number>();
   for (const r of runs) byName.set(r.name, (byName.get(r.name) ?? 0) + 1);
   const active = runs.filter((r) => runActive(r, s, now)).length;
+  // The run the graph asked to open in the list.
+  const [focusRun, setFocusRun] = useState<string | null>(null);
+  const messages = sm.messages?.length ?? 0;
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-5xl space-y-3 p-6">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-fg-3">
-          <span>
-            {runs.length} run{runs.length > 1 ? "s" : ""}
-            {active > 0 && <span className="text-accent-fg"> · {active} running</span>}
-          </span>
-          <span aria-hidden>·</span>
-          {[...byName].map(([n, c]) => (
-            <Tag key={n}>
-              {n} × {c}
-            </Tag>
-          ))}
-        </div>
-        {runs.map((r) => (
-          <RunCard key={r.id} r={r} s={s} now={now} />
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-6 py-2 text-xs text-fg-3">
+        <Segmented
+          label="Subagents view"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "graph", label: "Graph" },
+            { value: "list", label: "List" },
+          ]}
+        />
+        <span>
+          {runs.length} run{runs.length > 1 ? "s" : ""}
+          {active > 0 && <span className="text-accent-fg"> · {active} running</span>}
+          {messages > 0 && ` · ${messages} message${messages > 1 ? "s" : ""}`}
+        </span>
+        <span aria-hidden>·</span>
+        {[...byName].map(([n, c]) => (
+          <Tag key={n}>
+            {n} × {c}
+          </Tag>
         ))}
+      </div>
+      <div className="min-h-0 flex-1">
+        {view === "graph" ? (
+          <Suspense
+            fallback={
+              <div className="flex items-center gap-2 p-6 text-xs text-fg-3">
+                <Loader2 className="size-3.5 animate-spin" /> Loading graph…
+              </div>
+            }
+          >
+            <AgentGraph
+              s={s}
+              sm={sm}
+              now={now}
+              onOpenRun={(r) => {
+                setFocusRun(r.id);
+                setView("list");
+              }}
+            />
+          </Suspense>
+        ) : (
+          <div className="h-full overflow-y-auto">
+            <div className="mx-auto max-w-5xl space-y-3 p-6">
+              {runs.map((r) => (
+                <RunCard key={r.id} r={r} s={s} now={now} focus={r.id === focusRun} />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-function RunCard({ r, s, now }: { r: SubagentRun; s: Session; now: number }) {
-  const [open, setOpen] = useState(false);
+function RunCard({ r, s, now, focus = false }: { r: SubagentRun; s: Session; now: number; focus?: boolean }) {
+  const [open, setOpen] = useState(focus);
   const running = runActive(r, s, now);
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    setOpen(true);
+    ref.current?.scrollIntoView({ block: "start" });
+    ref.current?.focus({ preventScroll: true });
+  }, [focus]);
   return (
-    <article className={cx("rounded-xl border bg-panel", running ? "border-accent/40" : "border-line")}>
+    <article ref={ref} tabIndex={focus ? -1 : undefined} className={cx("rounded-xl border bg-panel outline-none", running ? "border-accent/40" : "border-line", focus && "ring-2 ring-accent/50")}>
       <div className="px-4 py-3">
         <div className="flex items-center gap-2.5">
           <RunStatus r={r} s={s} now={now} />

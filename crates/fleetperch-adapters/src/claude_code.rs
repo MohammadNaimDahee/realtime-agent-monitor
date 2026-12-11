@@ -312,11 +312,29 @@ fn parse_record(path: &Path, rec: &Value, ctx: &mut Value) -> Batch {
     }
 
     let subagent = subagent_run(path, ctx);
+    // A message from another agent (a subagent's report or a teammate's message) arrives as a
+    // user record whose `origin` is `{kind: "peer", from: <run id>, name, handback}`.
+    let peer = rec
+        .get("origin")
+        .filter(|o| s(o, "kind") == Some("peer"))
+        .and_then(|o| {
+            let from = s(o, "from").or_else(|| s(o, "senderTaskId"))?;
+            Some(json!({
+                "from": from,
+                "name": s(o, "name"),
+                "handback": o.get("handback").and_then(Value::as_bool).unwrap_or(false),
+            }))
+        });
     let base = |idx: usize| format!("cc:{uuid}:{idx}");
-    let mk = |id: String, kind, summary: String, payload: Value| {
+    let mk = |id: String, kind: EventKind, summary: String, payload: Value| {
         let mut payload = payload;
         if sidechain {
             payload["sidechain"] = json!(true);
+        }
+        if let (Some(p), EventKind::Prompt) = (&peer, kind) {
+            payload["peer_from"] = p["from"].clone();
+            payload["peer_name"] = p["name"].clone();
+            payload["peer_handback"] = p["handback"].clone();
         }
         if let Some(r) = &subagent {
             payload["subagent"] = json!(r.name);
@@ -584,6 +602,30 @@ fn tool_use_event(
                 EventKind::AssistantMessage,
                 one_line(text, 200),
                 json!({ "text": cap(text), "handback": true }),
+            )
+        }
+        // Agent-to-agent message (agent teams, or the main agent writing to a running subagent).
+        "SendMessage" => {
+            let to = s(&input, "to")
+                .or_else(|| s(&input, "recipient"))
+                .unwrap_or("");
+            let text = s(&input, "summary")
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| s(&input, "message"))
+                .or_else(|| s(&input, "content"))
+                .unwrap_or("");
+            let summary = match (to.is_empty(), text.trim().is_empty()) {
+                (true, _) => "SendMessage".to_owned(),
+                (false, true) => format!("Message to {}", one_line(to, 60)),
+                (false, false) => {
+                    format!("Message to {}: {}", one_line(to, 60), one_line(text, 160))
+                }
+            };
+            mk(
+                id,
+                EventKind::ToolCall,
+                summary,
+                json!({ "tool": name, "input": input, "recipient": (!to.is_empty()).then_some(to) }),
             )
         }
         "Task" | "Agent" => {

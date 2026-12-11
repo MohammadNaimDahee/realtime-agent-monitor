@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ListFilter, Network, Search as SearchIcon, Sparkles } from "lucide-react";
 import { api, keys } from "../api";
 import type { Session } from "../types";
 import { basename, compact, displayStatus, isActive, relTime, sessionTitle, localDay } from "../format";
-import { useNow } from "../hooks";
+import { href, useNow } from "../hooks";
 import { AgentMark, cx, Empty, Segmented, Skeleton, StatusDot, Tag } from "../components/ui";
 import { SessionDetail } from "./SessionDetail";
 
@@ -126,31 +126,47 @@ export function Sessions({ selected, tab, focusEvent, onSelect, agentFilter }: {
 
 function SessionItem({ s, now, selected, onClick, muted, subagents }: { s: Session; now: number; selected: boolean; onClick: () => void; muted: boolean; subagents: number }) {
   const st = displayStatus(s, now);
+  const meta = useId();
+  // The row is one link-like button stretched over the whole row (its ::after), plus a separate
+  // subagent badge button on top of it, so there is no button inside a button.
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={selected}
+    <div
       className={cx(
-        "relative mx-2 flex w-[calc(100%-1rem)] items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+        "relative mx-2 flex w-[calc(100%-1rem)] items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors",
         selected ? "bg-raised ring-1 ring-line-strong" : "hover:bg-hover",
       )}
     >
       <AgentMark agent={s.agent} />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
-          <span className="truncate text-[13px] font-medium text-fg">{sessionTitle(s)}</span>
+          <button
+            type="button"
+            onClick={onClick}
+            aria-current={selected}
+            aria-describedby={meta}
+            className="min-w-0 truncate text-left text-[13px] font-medium text-fg outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline-2 focus-visible:after:outline-accent"
+          >
+            {sessionTitle(s)}
+          </button>
           {s.open_attention > 0 && <Tag tone="warn">{s.open_attention}</Tag>}
           {subagents > 0 && (
-            <Tag title={`${subagents} subagent run${subagents > 1 ? "s" : ""}`}>
-              <Network className="size-3" />
-              {subagents}
-            </Tag>
+            <a
+              href={href({ view: "sessions", session: s.id, tab: "graph" })}
+              className="relative z-[1] shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent [&>span]:hover:border-accent/40 [&>span]:hover:text-fg"
+              aria-label={`Show the graph of ${subagents} subagent run${subagents > 1 ? "s" : ""} and their messages`}
+              title={`${subagents} subagent run${subagents > 1 ? "s" : ""}: show the agent graph`}
+            >
+              <Tag>
+                <Network className="size-3" aria-hidden />
+                {subagents}
+              </Tag>
+            </a>
           )}
           {muted && <Tag title="Not recording new activity">muted</Tag>}
         </span>
-        <span className="mt-1 flex items-center gap-1.5 text-[11px] text-fg-3">
+        <span id={meta} className="mt-1 flex items-center gap-1.5 text-[11px] text-fg-3">
           <StatusDot status={st} />
+          <span className="sr-only">{st},</span>
           <span className="truncate">{basename(s.cwd) || "—"}</span>
           {s.git_branch && <span className="truncate opacity-80">· {s.git_branch}</span>}
         </span>
@@ -159,6 +175,6 @@ function SessionItem({ s, now, selected, onClick, muted, subagents }: { s: Sessi
         <span className="block">{relTime(s.last_event_at, now)}</span>
         <span className="block mt-1">{compact(s.event_count)} ev</span>
       </span>
-    </button>
+    </div>
   );
 }
