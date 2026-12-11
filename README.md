@@ -21,7 +21,7 @@ FleetPerch (one word, sometimes written "Fleet Perch"; also known as Realtime Ag
 
 Everything stays on your machine. FleetPerch runs a small local daemon bound to `127.0.0.1`, stores data in SQLite under `~/.fleetperch`, **redacts secrets before anything is stored**, and sends no telemetry.
 
-> **Status: early development (v0.2).** Claude Code, Codex CLI, OpenCode and GitHub Copilot CLI work end to end: a live timeline, an attention inbox, search and token usage. Watch or star the repo to follow along.
+> **Status: early development (v0.2).** Claude Code, Codex CLI, OpenCode, GitHub Copilot CLI, Cursor and Aider work end to end: a live timeline, an attention inbox, search and token usage. Watch or star the repo to follow along.
 
 ## Screenshots
 
@@ -55,9 +55,10 @@ All screenshots use generated demo data (`scripts/demo/generate.py`), not real s
 | OpenCode | Plugin + read-only history import | Working |
 | GitHub Copilot CLI | Session state (`~/.copilot/session-state`) + hooks | Working |
 | Gemini CLI | Chat recordings + optional hooks (or OTLP) | New, not yet tested against a live session |
+| Cursor | Agent hooks (`~/.cursor/hooks.json`) | New, not yet tested against a live session |
+| Aider | Chat history (`.aider.chat.history.md` in each repository) | New, not yet tested against a live session |
 | Any OpenTelemetry agent | OTLP/HTTP receiver on `127.0.0.1:7420/v1/*` (GenAI conventions) | New |
 | Any other terminal agent | `fleetperch run -- <command>` (terminal output, typed lines, child processes) | Working (best effort) |
-| Cursor, Aider | | Planned |
 
 ## How it works
 
@@ -87,7 +88,7 @@ Then:
 
 ```sh
 fleetperch start -d   # runs in the background: http://127.0.0.1:7420
-fleetperch init       # optional: Claude Code and Copilot CLI hooks, OpenCode plugin (asks first)
+fleetperch init       # optional: Claude Code, Copilot CLI and Cursor hooks, OpenCode plugin (asks first)
 fleetperch update     # later: install the newest release
 ```
 
@@ -100,7 +101,7 @@ Requirements: Rust (stable), Node 22+ and pnpm.
 ```sh
 pnpm -C ui install && pnpm -C ui build    # build the dashboard (embedded into the binary)
 cargo run --release -p fleetperch -- start  # opens http://127.0.0.1:7420
-cargo run --release -p fleetperch -- init   # optional: Claude Code and Copilot CLI hooks, OpenCode plugin (asks first)
+cargo run --release -p fleetperch -- init   # optional: Claude Code, Copilot CLI and Cursor hooks, OpenCode plugin (asks first)
 ```
 
 To try the dashboard without your own sessions, generate demo logs:
@@ -122,7 +123,8 @@ Other commands:
 | `fleetperch tui` | Terminal dashboard: live sessions, attention inbox, session timeline |
 | `fleetperch import --days 30` | Backfill history |
 | `fleetperch otlp` | Show the OpenTelemetry receiver and which agents' OTLP data is kept (`--include <agent>`) |
-| `fleetperch uninstall` | Remove the hooks (Claude Code, Copilot CLI, Gemini CLI) and the OpenCode plugin |
+| `fleetperch uninstall` | Remove the hooks (Claude Code, Copilot CLI, Gemini CLI, Cursor) and the OpenCode plugin |
+| `fleetperch project-dirs add <dir>` | Also look for Aider histories in this folder and the folders inside it (`list` / `remove`) |
 | `fleetperch service install` | Start at login (launchd, systemd or Windows; asks first; `uninstall` / `status`) |
 | `fleetperch doctor` | Check the setup and say how to fix problems (changes nothing) |
 | `fleetperch export <id>` | Save a session as Markdown or JSON (`--format json`, `-o file`) |

@@ -30,5 +30,5 @@ _Last reviewed: 10 December 2026. FleetPerch is in early development; see [suppo
 ## When is FleetPerch not the right tool?
 
 - You need a **shared team dashboard** across many machines. FleetPerch deliberately has no central server.
-- You need to monitor an agent FleetPerch does not support yet, such as Cursor or Aider (planned), and the agent emits no OpenTelemetry for FleetPerch's [OTLP receiver](/docs/opentelemetry/) (or wrap it with [`fleetperch run`](/docs/commands/)).
+- You need to monitor an agent FleetPerch has no integration for, and it emits no OpenTelemetry for FleetPerch's [OTLP receiver](/docs/opentelemetry/). You can still wrap it with [`fleetperch run`](/docs/commands/) for a best-effort view.
 - You want to **block** commands. FleetPerch observes and flags; it does not block.

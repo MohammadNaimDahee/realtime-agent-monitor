@@ -2,9 +2,11 @@
 //! into normalized [`fleetperch_core::Batch`]es. Adapters must never panic on input:
 //! unknown or malformed records are skipped.
 
+pub mod aider;
 pub mod claude_code;
 pub mod codex;
 pub mod copilot;
+pub mod cursor;
 pub mod gemini;
 pub mod opencode;
 pub mod otlp;
@@ -38,6 +40,20 @@ pub trait Adapter: Send + Sync {
     /// Parse one complete line of a session log. `ctx` is per-file state persisted
     /// across restarts (starts as `Value::Null`).
     fn parse_line(&self, path: &Path, line: &str, ctx: &mut Value) -> Batch;
+
+    /// Called after the complete lines of one read of `path` were parsed, so an adapter whose
+    /// records span several lines can emit what it knows is complete (Aider writes each
+    /// message in one go). Default: nothing.
+    fn end_of_read(&self, _path: &Path, _ctx: &mut Value) -> Batch {
+        Batch::default()
+    }
+
+    /// File names this agent keeps inside each project folder instead of under
+    /// [`Adapter::log_roots`] (Aider's `.aider.chat.history.md`). The daemon looks for them in
+    /// known project folders. Empty for agents with a central log folder.
+    fn project_log_names(&self) -> &'static [&'static str] {
+        &[]
+    }
 
     /// Handle a hook payload sent by the agent through `fleetperch hook <id>`.
     fn handle_hook(&self, _payload: &Value, _now: i64) -> Batch {
@@ -77,6 +93,8 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(copilot::Copilot::default()),
         Box::new(opencode::OpenCode::default()),
         Box::new(gemini::Gemini::default()),
+        Box::new(cursor::Cursor),
+        Box::new(aider::Aider),
     ]
 }
 

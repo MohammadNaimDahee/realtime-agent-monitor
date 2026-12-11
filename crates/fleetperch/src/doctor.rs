@@ -421,7 +421,24 @@ fn integration_checks() -> Vec<Check> {
             "fix the file in an editor; FleetPerch never changes a file it can't parse",
         ),
     };
-    vec![claude, copilot, opencode]
+    use init::cursor::HooksState as CursorHooks;
+    let cursor = match init::cursor::hooks_state() {
+        CursorHooks::NoCursor => Check::info("Cursor hooks: Cursor not found", None),
+        CursorHooks::Current => Check::ok("Cursor hooks installed (~/.cursor/hooks.json)"),
+        CursorHooks::NotInstalled => Check::warn(
+            "Cursor hooks not installed (needed for live Cursor sessions)",
+            format!("`{} init` shows the change and asks first", bin()),
+        ),
+        CursorHooks::Outdated => Check::warn(
+            "Cursor hooks are from another version or path",
+            format!("`{} init` updates them", bin()),
+        ),
+        CursorHooks::Unreadable => Check::warn(
+            "~/.cursor/hooks.json is not valid JSON",
+            "fix the file in an editor; FleetPerch never changes a file it can't parse",
+        ),
+    };
+    vec![claude, copilot, opencode, cursor]
 }
 
 #[cfg(test)]

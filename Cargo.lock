@@ -883,6 +883,7 @@ dependencies = [
 name = "fleetperch-adapters"
 version = "0.2.1"
 dependencies = [
+ "chrono",
  "dirs",
  "fleetperch-core",
  "regex",

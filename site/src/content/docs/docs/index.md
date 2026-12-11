@@ -10,7 +10,7 @@ order: 1
 FleetPerch runs on your own machine and shows what every AI coding agent is doing as it happens: what it was asked, what it answered, the tools and shell commands it runs, the files it edits, its subagents and its token usage. Above all, it shows **what needs your attention now**: an agent waiting for approval, a finished turn, an error, a risky command, a read of a secrets file, or a loop.
 
 :::caution[Status: early development (v0.2)]
-Claude Code, Codex CLI, OpenCode and GitHub Copilot CLI work end to end. Gemini CLI support and an OpenTelemetry receiver for any agent are new; Cursor and Aider are planned. [Install it with one command](/docs/getting-started/).
+Claude Code, Codex CLI, OpenCode and GitHub Copilot CLI work end to end. Support for Gemini CLI, Cursor and Aider is new, plus an OpenTelemetry receiver for any agent. [Install it with one command](/docs/getting-started/).
 :::
 
 ![FleetPerch overview: live sessions, agent activity and an attention inbox](../../../assets/screenshots/overview.png)
@@ -30,8 +30,9 @@ Claude Code, Codex CLI, OpenCode and GitHub Copilot CLI work end to end. Gemini 
 | [OpenCode](/docs/agents/opencode/) | Plugin + read-only history import | Working |
 | [GitHub Copilot CLI](/docs/agents/github-copilot-cli/) | Session state + hooks | Working |
 | [Gemini CLI](/docs/agents/gemini-cli/) | Chat recordings + optional hooks (or OTLP) | New, not yet tested against a live session |
+| [Cursor](/docs/agents/cursor/) | Agent hooks | New, not yet tested against a live session |
+| [Aider](/docs/agents/aider/) | Chat history in each repository | New, not yet tested against a live session |
 | [Any OpenTelemetry agent](/docs/opentelemetry/) | OTLP/HTTP receiver (GenAI conventions) | New |
-| Cursor, Aider | | Planned |
 
 ## What can it do?
 

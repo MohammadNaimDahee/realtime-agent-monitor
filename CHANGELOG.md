@@ -6,6 +6,8 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 
 ### Added
 
+- **Cursor support.** `fleetperch init` adds observe-only hooks to `~/.cursor/hooks.json` (merged, backed up, removed by `uninstall`): prompts, replies, thinking, shell commands, file edits, MCP calls, errors and finished turns, live. Never blocks or approves anything.
+- **Aider support.** Each repository's `.aider.chat.history.md` is followed live: prompts, replies, edits, commits, commands, errors, tokens and cost. Found in known project folders; add more with `fleetperch project-dirs add <dir>`.
 - **OpenCode support.** `fleetperch init` offers a small OpenCode plugin that streams sessions live; permission requests and questions land in the Inbox.
 - OpenCode history is imported read-only from `opencode.db` (last 3 days on start, `fleetperch import` for more).
 - **GitHub Copilot CLI support.** Sessions under `~/.copilot/session-state/` show up live: prompts, replies, shell commands with exit codes, file edits, MCP calls, subagents, permission prompts, questions and token usage. `fleetperch init` can add optional hooks (in their own file, `~/.copilot/hooks/fleetperch.json`) for instant "finished" and "waiting" alerts; `fleetperch uninstall` removes them.
@@ -25,6 +27,7 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 ### Changed
 
 - `fleetperch start` exits cleanly when FleetPerch is already running.
+- Config backups made by `init` and `uninstall` in the same second no longer overwrite each other.
 - `restart` and `update` restart through the login service when it runs FleetPerch.
 - `fleetperch update` recognizes Scoop, winget and npm installs and prints the right upgrade command instead of trying to replace a file the package manager owns.
 - Agent hooks written by `fleetperch init` point at Homebrew's `bin/fleetperch` link (and Scoop's `current` folder) rather than the versioned folder, so they keep working after `brew upgrade` or `scoop update`.

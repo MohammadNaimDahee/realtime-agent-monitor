@@ -33,12 +33,12 @@ fn hooks_path() -> Option<PathBuf> {
 }
 
 /// POSIX single-quoting: safe for any path, including spaces, `$` and quotes.
-fn sh_quote(s: &str) -> String {
+pub(super) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// PowerShell single-quoting (literal string; `'` doubles).
-fn ps_quote(s: &str) -> String {
+pub(super) fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 

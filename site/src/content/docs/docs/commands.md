@@ -115,3 +115,13 @@ When input or output is redirected (`fleetperch run -- tool < in.txt > out.txt`)
 ## Replay a session
 
 Every session's page has a **Replay** tab that steps through what happened in order: play and pause, speeds of 1×, 4× and 16×, **Skip idle** (real time, but long quiet stretches are jumped over), a scrubber with an activity strip to jump anywhere, and previous/next step buttons. The current step is highlighted in the timeline, and **Show full step** opens its full content. It works for every agent, including `fleetperch run` sessions.
+
+## Add folders for Aider
+
+```sh
+fleetperch project-dirs add ~/code       # this folder and every folder directly inside it
+fleetperch project-dirs list
+fleetperch project-dirs remove ~/code
+```
+
+Aider keeps its chat history inside each repository. FleetPerch already looks in the folders of sessions it knows and their git roots; add a folder so it also finds repositories it has not seen yet. A running FleetPerch picks up the change within a minute. See [Monitor Aider](/docs/agents/aider/).

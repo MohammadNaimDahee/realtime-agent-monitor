@@ -3,8 +3,15 @@
 //! for a permission prompt the user answered in the dashboard: then it prints that decision.
 //! A permission prompt may wait (only when the user turned dashboard approvals on); every
 //! failure, timeout or missing daemon prints nothing, so the agent asks in the terminal.
+//!
+//! Cursor is the exception to "prints nothing": it expects a JSON reply on stdout, so its hooks
+//! always get the pass-through reply for their event (`{"continue":true}` or `{}`), whether or
+//! not the daemon is running (for a permission hook, which FleetPerch never installs, it exits 1
+//! instead: Cursor's fail-open path). Cursor also runs Claude Code's hooks with Cursor payloads;
+//! those are recognized by `cursor_version` and recorded as Cursor.
 
 use crate::paths;
+use fleetperch_adapters::cursor;
 use fleetperch_core::brand;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -16,13 +23,37 @@ const PROMPT_READ_TIMEOUT: Duration = Duration::from_secs(320);
 const MAX_RESPONSE: u64 = 64 * 1024;
 
 pub fn run(agent: &str, event: Option<&str>, data_dir: Option<&std::path::PathBuf>) {
-    if let Err(e) = try_run(agent, event, data_dir) {
+    let mut body = Vec::new();
+    let read = std::io::stdin().take(MAX_PAYLOAD).read_to_end(&mut body);
+    let parsed = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let is_cursor = agent == cursor::ID || parsed.as_ref().is_some_and(cursor::is_cursor_payload);
+    let agent = if is_cursor { cursor::ID } else { agent };
+    let result = match read {
+        Ok(_) => try_run(agent, event, data_dir, body, !is_cursor),
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = result {
         // Never surface errors to the agent; log only when debugging.
         if std::env::var_os("FLEETPERCH_DEBUG").is_some() {
             eprintln!("{} hook: {e:#}", brand::BIN);
         }
     }
-    if agent == fleetperch_adapters::gemini::ID {
+    if is_cursor {
+        let name = parsed
+            .as_ref()
+            .and_then(|v| v.get("hook_event_name"))
+            .and_then(|e| e.as_str())
+            .unwrap_or_default();
+        match cursor::hook_reply(name) {
+            cursor::HookReply::Print(reply) => {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(reply.as_bytes());
+                let _ = out.flush();
+            }
+            // Exit 1 (not 2): Cursor's documented "hook failed, let the action through".
+            cursor::HookReply::FailOpen => std::process::exit(1),
+        }
+    } else if agent == fleetperch_adapters::gemini::ID {
         // Gemini CLI parses a hook's stdout as JSON: an empty object means "no opinion".
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(b"{}");
@@ -30,13 +61,15 @@ pub fn run(agent: &str, event: Option<&str>, data_dir: Option<&std::path::PathBu
     }
 }
 
+/// `answerable`: whether a prompt may be held for a dashboard decision (never for Cursor,
+/// whose reply is fixed).
 fn try_run(
     agent: &str,
     event: Option<&str>,
     data_dir: Option<&std::path::PathBuf>,
+    mut body: Vec<u8>,
+    answerable: bool,
 ) -> anyhow::Result<()> {
-    let mut body = Vec::new();
-    std::io::stdin().take(MAX_PAYLOAD).read_to_end(&mut body)?;
     let dir = paths::data_dir(data_dir)?;
     let Some(info) = paths::read_daemon_info(&dir) else {
         return Ok(()); // daemon not running: nothing to do
@@ -53,8 +86,10 @@ fn try_run(
     let addr = SocketAddr::from(([127, 0, 0, 1], info.port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
     stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-    // Only Claude Code's prompts can be answered from the dashboard.
-    let is_prompt = agent == fleetperch_adapters::claude_code::ID
+    // Only Claude Code's prompts can be answered from the dashboard (never Cursor's, even
+    // when Cursor runs Claude Code's hooks).
+    let is_prompt = answerable
+        && agent == fleetperch_adapters::claude_code::ID
         && serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
             .is_some_and(|v| waits_for_answer(&v));
