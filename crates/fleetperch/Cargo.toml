@@ -15,6 +15,8 @@ fleetperch-adapters.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Read-only access to OpenCode's database for history import.
+rusqlite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tokio.workspace = true

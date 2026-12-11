@@ -204,7 +204,7 @@ pub fn confirm(question: &str) -> bool {
 
 pub fn install(yes: bool) -> Result<()> {
     println!("{} setup\n", brand::NAME);
-    println!("Session logs are read automatically. Nothing to configure for:");
+    println!("Agents found on this machine:");
     for a in fleetperch_adapters::all() {
         println!(
             "  {} {}",
@@ -212,8 +212,16 @@ pub fn install(yes: bool) -> Result<()> {
             a.display_name()
         );
     }
+    println!("Session logs (Claude Code, Codex) are read automatically. Hooks and plugins add");
+    println!("real-time attention signals; each change below is shown and asked for first.\n");
+    // Each agent's setup is independent: a problem with one must not stop the other.
+    let claude = install_claude(yes);
     println!();
+    let opencode = crate::opencode_plugin::install(yes);
+    claude.and(opencode)
+}
 
+fn install_claude(yes: bool) -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };
@@ -278,6 +286,12 @@ pub fn install(yes: bool) -> Result<()> {
 /// After an update: if the user installed our hooks and this version would write them
 /// differently, say so. Never changes anything (that stays `init`, with consent).
 pub fn check() -> Result<()> {
+    let claude = check_claude();
+    let opencode = crate::opencode_plugin::check();
+    claude.and(opencode)
+}
+
+fn check_claude() -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };
@@ -312,6 +326,12 @@ pub fn check() -> Result<()> {
 }
 
 pub fn uninstall(yes: bool) -> Result<()> {
+    let claude = uninstall_claude(yes);
+    let opencode = crate::opencode_plugin::uninstall(yes);
+    claude.and(opencode)
+}
+
+fn uninstall_claude(yes: bool) -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };

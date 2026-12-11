@@ -5,6 +5,8 @@ mod daemon;
 mod desktop_notify;
 mod hook;
 mod init;
+mod opencode_import;
+mod opencode_plugin;
 mod paths;
 mod server;
 mod tailer;
@@ -196,6 +198,9 @@ fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
                 Err(e) => tracing::warn!("{}: {e:#}", f.display()),
             }
         }
+        if a.log_roots().is_empty() {
+            continue; // no session logs (OpenCode): imported from its database below
+        }
         println!(
             "{}: {} files, {} new events",
             a.display_name(),
@@ -203,7 +208,47 @@ fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
             events
         );
     }
+    if !disabled.contains(fleetperch_adapters::opencode::ID) {
+        if let Some(db) = fleetperch_adapters::opencode::OpenCode::default().database() {
+            let since = fleetperch_core::now_ms() - (days as i64).saturating_mul(86_400_000);
+            match opencode_import::import(&store, &db, since) {
+                Ok(s) => println!(
+                    "OpenCode: {} sessions, {} new events",
+                    s.sessions,
+                    s.outcome.events.len()
+                ),
+                Err(e) => println!("OpenCode: history not imported: {e:#}"),
+            }
+        }
+    }
     Ok(())
+}
+
+/// Import recent OpenCode history from its database once, at startup (read-only).
+async fn import_opencode(state: &server::Shared, import_days: u64) {
+    use fleetperch_adapters::opencode::{OpenCode, ID};
+    if !state.monitored(ID) {
+        return;
+    }
+    let Some(db) = OpenCode::default().database() else {
+        return;
+    };
+    let st = state.clone();
+    let since = fleetperch_core::now_ms() - (import_days as i64).saturating_mul(86_400_000);
+    let res =
+        tokio::task::spawn_blocking(move || opencode_import::import(&st.store, &db, since)).await;
+    match res {
+        Ok(Ok(s)) => {
+            tracing::info!(
+                "imported {} OpenCode sessions ({} new events)",
+                s.sessions,
+                s.outcome.events.len()
+            );
+            state.publish(s.outcome);
+        }
+        Ok(Err(e)) => tracing::warn!("OpenCode history not imported: {e:#}"),
+        Err(e) => tracing::warn!("OpenCode import task failed: {e}"),
+    }
 }
 
 fn status(data_dir: Option<PathBuf>) -> Result<()> {
@@ -345,6 +390,7 @@ async fn watch_logs(state: server::Shared, import_days: u64) {
     }
 
     scan_all(&state, Some(Duration::from_secs(import_days * 86_400))).await;
+    import_opencode(&state, import_days).await;
 
     let mut rescan = tokio::time::interval(Duration::from_secs(20));
     rescan.tick().await;

@@ -2,6 +2,13 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **OpenCode support.** `fleetperch init` offers a small OpenCode plugin that streams sessions live; permission requests and questions land in the Inbox.
+- OpenCode history is imported read-only from `opencode.db` (last 3 days on start, `fleetperch import` for more).
+
 ## 0.2.1 - 2026-12-11
 
 Run `fleetperch init` after updating: it adds one Claude Code hook for questions.
