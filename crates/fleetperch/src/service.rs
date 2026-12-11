@@ -313,19 +313,6 @@ pub fn windows_command(l: &Launch) -> String {
     cmd
 }
 
-/// A Homebrew binary lives in a versioned Cellar directory that disappears on upgrade:
-/// point the service at the stable `<prefix>/bin` link instead when it exists.
-fn stable_exe(exe: &Path) -> PathBuf {
-    let s = exe.to_string_lossy();
-    if let Some((prefix, _)) = s.split_once("/Cellar/") {
-        let link = Path::new(prefix).join("bin").join(brand::BIN);
-        if link.exists() {
-            return link;
-        }
-    }
-    exe.to_path_buf()
-}
-
 // ---------- where things live ----------
 
 const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -568,7 +555,7 @@ fn install(data_dir: Option<&PathBuf>, yes: bool, port: u16, no_notify: bool) ->
     let kind = platform_kind()?;
     let dir = paths::ensure_data_dir(data_dir)?;
     let exe = std::env::current_exe().context("locating the fleetperch binary")?;
-    let exe = stable_exe(&exe);
+    let exe = paths::stable_exe(&exe);
     if exe.components().any(|c| c.as_os_str() == "target") {
         eprintln!(
             "note: the service will run a development build ({}).",
@@ -932,11 +919,5 @@ mod tests {
         let custom = inst(&systemd_unit(&l));
         assert!(custom.serves(Some(Path::new("/other"))));
         assert!(!custom.serves(None));
-    }
-
-    #[test]
-    fn homebrew_cellar_path_is_kept_when_no_stable_link() {
-        let p = Path::new("/nonexistent-prefix/Cellar/fleetperch/0.2.0/bin/fleetperch");
-        assert_eq!(stable_exe(p), p);
     }
 }

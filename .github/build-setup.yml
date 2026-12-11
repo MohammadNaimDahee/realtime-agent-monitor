@@ -18,3 +18,10 @@
   run: pnpm -C ui install --frozen-lockfile
 - name: Build dashboard (embedded into the binary)
   run: pnpm -C ui build
+# Notarization requires the hardened runtime. dist passes CODESIGN_OPTIONS to
+# `codesign --options`, but its generated workflow never sets it, so set it here.
+# It does nothing until `macos-sign = true` and the CODESIGN_* secrets exist
+# (see "Code signing" in RELEASING.md).
+- name: Use the hardened runtime when signing macOS binaries
+  if: runner.os == 'macOS'
+  run: echo "CODESIGN_OPTIONS=runtime" >> "$GITHUB_ENV"
