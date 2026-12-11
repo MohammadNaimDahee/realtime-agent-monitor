@@ -654,7 +654,6 @@ dependencies = [
  "fleetperch-adapters",
  "fleetperch-core",
  "getrandom 0.3.4",
- "mac-notification-sys",
  "mime_guess",
  "notify",
  "notify-rust",

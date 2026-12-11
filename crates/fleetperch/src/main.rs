@@ -5,8 +5,6 @@ mod daemon;
 mod desktop_notify;
 mod hook;
 mod init;
-#[cfg(target_os = "macos")]
-mod macos_app;
 mod paths;
 mod server;
 mod tailer;

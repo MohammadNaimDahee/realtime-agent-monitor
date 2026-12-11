@@ -57,7 +57,7 @@ Yes, on macOS, Windows and Linux, so you can keep the dashboard closed. Only thi
 - **When a session's context gets large:** the /compact reminder above.
 - **Send a test** checks that your system lets the notifications through.
 
-On macOS, notifications come from a small FleetPerch app that FleetPerch keeps in its data folder (`~/.fleetperch/FleetPerch.app`), so they show FleetPerch's name and icon and **clicking one opens the Inbox**. The first one may ask you to allow FleetPerch in **System Settings → Notifications**. On Windows they appear as toasts in the notification center, and on Linux through your desktop's notification service.
+On macOS, notifications are sent through the system's AppleScript notifier, so macOS lists them under **Script Editor**: allow Script Editor in **System Settings → Notifications**, and note that clicking one opens Script Editor rather than FleetPerch. Showing FleetPerch's own name and icon needs a signed FleetPerch app, which is planned. On Windows they appear as toasts in the notification center, and on Linux through your desktop's notification service with FleetPerch's icon.
 
 Notifications contain the redacted item title and detail, at most one per session every 15 seconds. `fleetperch start --no-notify` turns them off regardless of these settings.
 

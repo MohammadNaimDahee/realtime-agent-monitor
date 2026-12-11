@@ -604,7 +604,7 @@ function NotificationsCard({ d }: { d: SettingsData }) {
           FleetPerch was started with <code>--no-notify</code>, so nothing is shown until it is restarted without it. Your choices below are still saved.
         </p>
       )}
-      {test.isSuccess && <p className="mx-4 mb-2 text-xs text-good-fg">Test sent. If nothing appeared, check your system's notification settings: allow FleetPerch on macOS, allow Windows PowerShell and turn off Do not disturb on Windows, and turn off Do Not Disturb on Linux.</p>}
+      {test.isSuccess && <p className="mx-4 mb-2 text-xs text-good-fg">Test sent. If nothing appeared, check your system's notification settings: allow Script Editor on macOS, allow Windows PowerShell and turn off Do not disturb on Windows, and turn off Do Not Disturb on Linux.</p>}
       {test.isError && <p className="mx-4 mb-2 text-xs text-crit-fg">Couldn't send a test notification.</p>}
       <div className="divide-y divide-line border-t border-line">
         <NotifyRow

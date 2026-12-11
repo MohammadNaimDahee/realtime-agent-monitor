@@ -27,10 +27,6 @@ mime_guess.workspace = true
 getrandom.workspace = true
 axoupdater = { version = "0.10", default-features = false, features = ["github_releases", "blocking"] }
 
-# macOS: notifications posted as FleetPerch.app (name, icon, click opens the dashboard).
-[target.'cfg(target_os = "macos")'.dependencies]
-mac-notification-sys = "0.6"
-
 # Linux: D-Bus (pure Rust, no notify-send needed). Windows: native toasts. macOS uses osascript.
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 notify-rust = "4.19"

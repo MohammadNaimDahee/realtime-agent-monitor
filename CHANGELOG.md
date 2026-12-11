@@ -11,7 +11,6 @@ Run `fleetperch init` after updating: it adds one Claude Code hook for questions
 - **Answer Claude Code's questions from the dashboard.** When Claude asks you something (`AskUserQuestion`), the Inbox shows the question with its options. Pick one or more, or answer in your own words, and the answer goes straight back to Claude. Uses the same "Answer from the dashboard" switch and wait time as permission prompts; if you don't answer, Claude asks in the terminal as usual.
 - **Codex questions in the Inbox.** When Codex asks you something (`request_user_input`), the Inbox shows the question and its options, and the item clears once you answer in Codex. Codex's other way of asking (`request_user_input_async`, which current Codex uses in plan mode) is shown the same way and clears with your next message.
 - Desktop notifications on Windows (native toasts).
-- macOS notifications now come from FleetPerch itself, with its name and icon. Clicking one opens the dashboard's Inbox; before, it opened Script Editor.
 
 ### Changed
 
