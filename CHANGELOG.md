@@ -2,6 +2,19 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `fleetperch service install|uninstall|status`: start FleetPerch at login (launchd, systemd user unit or XDG autostart, Windows Run key). Asks first.
+- `fleetperch doctor`: read-only setup check with a fix for each problem.
+- `fleetperch export <session-id>`: a session as Markdown or JSON. Also an Export button in the session view.
+
+### Changed
+
+- `fleetperch start` exits cleanly when FleetPerch is already running.
+- `restart` and `update` restart through the login service when it runs FleetPerch.
+
 ## 0.2.1 - 2026-12-11
 
 Run `fleetperch init` after updating: it adds one Claude Code hook for questions.

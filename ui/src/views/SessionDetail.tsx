@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Clock,
   Cpu,
+  Download,
   FileCode2,
   FilePlus2,
   FolderGit2,
@@ -161,6 +162,7 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
             </span>
           </div>
         </div>
+        <ExportMenu id={s.id} />
         <MuteButton id={s.id} />
         <ContextRing used={s.context_tokens} model={s.model} size={40} />
       </div>
@@ -212,6 +214,43 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
 }
 
 /** Stop (or resume) recording this one session. Already-recorded activity is kept. */
+/** Download this session as Markdown or JSON. Plain links: the browser saves the file. */
+function ExportMenu({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [open]);
+  const item = "block px-3 py-1.5 text-xs text-fg-2 hover:bg-hover hover:text-fg";
+  return (
+    <div ref={ref} className="relative">
+      <Button variant="outline" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} title="Download this session (secrets are already masked)">
+        <Download className="size-3.5" />
+        Export
+      </Button>
+      {open && (
+        <div role="menu" className="absolute right-0 z-20 mt-1 w-36 overflow-hidden rounded-md border border-line bg-panel py-1 shadow-lg">
+          <a role="menuitem" href={api.exportUrl(id, "md")} download className={item} onClick={() => setOpen(false)}>
+            Markdown (.md)
+          </a>
+          <a role="menuitem" href={api.exportUrl(id, "json")} download className={item} onClick={() => setOpen(false)}>
+            JSON (.json)
+          </a>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function MuteButton({ id }: { id: string }) {
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });

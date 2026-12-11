@@ -116,6 +116,9 @@ Other commands:
 | `fleetperch status` | Is it running, which agents are detected |
 | `fleetperch import --days 30` | Backfill history |
 | `fleetperch uninstall` | Remove the hooks |
+| `fleetperch service install` | Start at login (launchd, systemd or Windows; asks first; `uninstall` / `status`) |
+| `fleetperch doctor` | Check the setup and say how to fix problems (changes nothing) |
+| `fleetperch export <id>` | Save a session as Markdown or JSON (`--format json`, `-o file`) |
 
 ## Develop
 

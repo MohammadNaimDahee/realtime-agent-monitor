@@ -1,0 +1,68 @@
+---
+title: "Start at login, check your setup and export sessions"
+description: "FleetPerch commands: fleetperch service installs a per-user login service (launchd, systemd, Windows), fleetperch doctor checks the setup, and fleetperch export saves a session as Markdown or JSON."
+howto: true
+llmsSection: Docs
+order: 2.5
+---
+
+Three commands for running FleetPerch day to day. Each one works on your own machine only.
+
+## Start FleetPerch when you log in
+
+```sh
+fleetperch service install
+```
+
+`fleetperch service install` shows the exact file or setting it will add and asks before it changes anything (`--yes` skips the question). It installs a per-user service, so it needs no administrator rights:
+
+| OS | What is added | How it runs |
+|---|---|---|
+| macOS | `~/Library/LaunchAgents/com.fleetperch.daemon.plist`, loaded with `launchctl bootstrap gui/<uid>` | launchd runs `fleetperch start --no-open` and restarts it only if it crashes |
+| Linux | `~/.config/systemd/user/fleetperch.service`, enabled with `systemctl --user enable` | systemd restarts it only if it crashes (`Restart=on-failure`) |
+| Linux without `systemctl --user` | `~/.config/autostart/fleetperch.desktop` | the desktop runs `fleetperch start -d` at login |
+| Windows | the value `FleetPerch` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | Windows runs `fleetperch start -d` at sign-in |
+
+The log goes to `~/.fleetperch/daemon.log`. Options: `--port <n>` and `--no-notify`, as for `fleetperch start`.
+
+With the service installed:
+
+- `fleetperch stop` stops the monitor until your next login (a clean stop is not restarted).
+- `fleetperch restart` and `fleetperch update` restart it through launchd or systemd, so it stays supervised.
+- `fleetperch start` while it is already running just prints its address.
+
+```sh
+fleetperch service status      # installed? loaded? running?
+fleetperch service uninstall   # remove it again (asks first)
+```
+
+## Check your setup
+
+```sh
+fleetperch doctor
+```
+
+`fleetperch doctor` changes nothing. It prints one line per check, with a fix for each problem:
+
+- the monitor answers on its port, and runs the same version as the command;
+- the data directory, the access token and the database (opened read-only);
+- which agents' data folders exist (`~/.claude/projects`, `~/.codex/sessions`, and OpenCode and GitHub Copilot CLI folders);
+- whether FleetPerch's Claude Code hooks are in `~/.claude/settings.json` and up to date;
+- whether the login service is installed;
+- whether desktop notifications can be shown (osascript on macOS, D-Bus or `notify-send` on Linux, toasts on Windows).
+
+It never prints the token or anything from your sessions. The exit status is `1` when a critical check fails (for example the monitor is not running or the database does not open), so you can use it in scripts.
+
+## Export a session
+
+```sh
+fleetperch export <session-id>                     # Markdown to the terminal
+fleetperch export <session-id> -o session.md
+fleetperch export <session-id> --format json -o session.json
+```
+
+The Markdown file is a readable timeline: your prompts, the agent's answers, the commands it ran with their exit codes, its file edits as diffs, tool calls and errors. Long output is shortened. The JSON file has the session and every event in full. A unique start of the session ID is enough. Files written with `-o` are readable only by you.
+
+In the dashboard, open a session and use **Export → Markdown** or **JSON**. Both come from `GET /api/sessions/<id>/export?format=md|json` on the local server.
+
+Secrets were masked before FleetPerch stored anything, so exports contain the masked values. Still read an export before you share it: it holds your prompts and code.

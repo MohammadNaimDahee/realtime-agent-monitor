@@ -43,6 +43,8 @@ const enc = encodeURIComponent;
 export const api = {
   sessions: () => get<Session[]>("/api/sessions?limit=500"),
   summary: (id: string) => get<SessionSummary>(`/api/sessions/${enc(id)}/summary`),
+  /** Download link for one session as Markdown or JSON (same origin, served as an attachment). */
+  exportUrl: (id: string, format: "md" | "json") => `/api/sessions/${enc(id)}/export?format=${format}`,
   /** Tools the agent and each subagent run could use (`null` when the logs don't say). */
   sessionTools: (id: string) => get<SessionTools | null>(`/api/sessions/${enc(id)}/tools`),
   /** Summaries and small flags only. Full content comes from `event()` on demand. */

@@ -3,10 +3,13 @@
 mod approvals;
 mod daemon;
 mod desktop_notify;
+mod doctor;
+mod export;
 mod hook;
 mod init;
 mod paths;
 mod server;
+mod service;
 mod tailer;
 mod ui;
 mod update;
@@ -84,6 +87,12 @@ enum Command {
     },
     /// Show whether the monitor is running and which agents are detected.
     Status,
+    /// Start the monitor at login: install, uninstall or status.
+    Service(service::ServiceArgs),
+    /// Check the setup and say how to fix problems (changes nothing).
+    Doctor,
+    /// Export one session as Markdown or JSON.
+    Export(export::ExportArgs),
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
     Hook { agent: String },
@@ -137,25 +146,47 @@ fn main() -> Result<()> {
             import_days,
             no_notify,
             detach: false,
-        } => tokio::runtime::Runtime::new()?.block_on(start(
-            cli.data_dir,
-            port,
-            !no_open,
-            import_days,
-            !no_notify,
-        )),
+        } => {
+            // Already up (e.g. started by the login service): not an error, so a supervisor
+            // doesn't keep retrying.
+            if let Some(i) = daemon::running(&paths::data_dir(cli.data_dir.as_ref())?) {
+                println!(
+                    "{} is already running: http://127.0.0.1:{}",
+                    brand::NAME,
+                    i.port
+                );
+                if !no_open {
+                    open_browser(&format!("http://127.0.0.1:{}", i.port));
+                }
+                return Ok(());
+            }
+            tokio::runtime::Runtime::new()?.block_on(start(
+                cli.data_dir,
+                port,
+                !no_open,
+                import_days,
+                !no_notify,
+            ))
+        }
         Command::Import { days } => import(cli.data_dir, days),
         Command::Init { check: true, .. } => init::check(),
         Command::Init { yes, .. } => init::install(yes),
         Command::Stop => {
             let dir = paths::data_dir(cli.data_dir.as_ref())?;
             match daemon::stop(&dir)? {
-                Some(_) => println!("{} stopped.", brand::NAME),
+                Some(_) => {
+                    println!("{} stopped.", brand::NAME);
+                    service::note_after_stop();
+                }
                 None => println!("{} is not running.", brand::NAME),
             }
             Ok(())
         }
         Command::Restart => {
+            if let Some(info) = service::restart_managed(cli.data_dir.as_ref())? {
+                daemon::print_started(&info);
+                return Ok(());
+            }
             let dir = paths::data_dir(cli.data_dir.as_ref())?;
             let args = daemon::stop(&dir)?.unwrap_or(daemon::StartArgs {
                 port: brand::DEFAULT_PORT,
@@ -169,6 +200,9 @@ fn main() -> Result<()> {
         Command::Update { check, yes } => update::run(cli.data_dir.as_ref(), check, yes),
         Command::Uninstall { yes } => init::uninstall(yes),
         Command::Status => status(cli.data_dir),
+        Command::Service(a) => service::run_cmd(cli.data_dir.as_ref(), a),
+        Command::Doctor => doctor::run(cli.data_dir.as_ref()),
+        Command::Export(a) => export::run(cli.data_dir.as_ref(), a),
         Command::Hook { .. } => unreachable!(),
     }
 }
