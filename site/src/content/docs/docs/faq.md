@@ -16,7 +16,7 @@ FleetPerch: open-source, local-first real-time monitor and dashboard for AI codi
 
 ### Which AI coding agents does FleetPerch support?
 
-Claude Code and Codex CLI work today. OpenCode and GitHub Copilot CLI are planned for v1. Gemini CLI, Cursor, Aider and any agent that emits OpenTelemetry are planned after that. See the agent pages: [Claude Code](/docs/agents/claude-code/), [Codex CLI](/docs/agents/codex-cli/), [OpenCode](/docs/agents/opencode/), [GitHub Copilot CLI](/docs/agents/github-copilot-cli/).
+Claude Code and Codex CLI work today. Gemini CLI support is new, and any agent that emits OpenTelemetry can send it to FleetPerch's [OTLP receiver](/docs/opentelemetry/). OpenCode and GitHub Copilot CLI are planned for v1, Cursor and Aider after that. See the agent pages: [Claude Code](/docs/agents/claude-code/), [Codex CLI](/docs/agents/codex-cli/), [Gemini CLI](/docs/agents/gemini-cli/), [OpenCode](/docs/agents/opencode/), [GitHub Copilot CLI](/docs/agents/github-copilot-cli/).
 
 ### Is FleetPerch free and open source?
 

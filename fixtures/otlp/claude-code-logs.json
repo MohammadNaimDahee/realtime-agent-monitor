@@ -1,0 +1,69 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "claude-code" } },
+          { "key": "service.version", "value": { "stringValue": "2.1.345" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": { "name": "com.anthropic.claude_code.events", "version": "2.1.345" },
+          "logRecords": [
+            {
+              "timeUnixNano": "1765360800000000000",
+              "body": { "stringValue": "claude_code.user_prompt" },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "user_prompt" } },
+                { "key": "event.timestamp", "value": { "stringValue": "2025-12-10T10:00:00.000Z" } },
+                { "key": "session.id", "value": { "stringValue": "aaaaaaaa-0000-4000-8000-000000000001" } },
+                { "key": "prompt.id", "value": { "stringValue": "p-1" } },
+                { "key": "prompt_length", "value": { "intValue": 24 } },
+                { "key": "prompt", "value": { "stringValue": "Add a test for the parser" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1765360805000000000",
+              "body": { "stringValue": "claude_code.tool_result" },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "tool_result" } },
+                { "key": "session.id", "value": { "stringValue": "aaaaaaaa-0000-4000-8000-000000000001" } },
+                { "key": "tool_name", "value": { "stringValue": "Bash" } },
+                { "key": "tool_use_id", "value": { "stringValue": "toolu_01" } },
+                { "key": "success", "value": { "stringValue": "false" } },
+                { "key": "duration_ms", "value": { "intValue": 1234 } },
+                { "key": "error", "value": { "stringValue": "exit code 101" } },
+                { "key": "tool_parameters", "value": { "stringValue": "{\"bash_command\":\"cargo\",\"full_command\":\"cargo test -p parser\"}" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1765360806000000000",
+              "body": { "stringValue": "claude_code.api_request" },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "api_request" } },
+                { "key": "session.id", "value": { "stringValue": "aaaaaaaa-0000-4000-8000-000000000001" } },
+                { "key": "model", "value": { "stringValue": "claude-opus-5-5" } },
+                { "key": "request_id", "value": { "stringValue": "req_01" } },
+                { "key": "cost_usd", "value": { "doubleValue": 0.0123 } },
+                { "key": "input_tokens", "value": { "intValue": 12 } },
+                { "key": "output_tokens", "value": { "intValue": 340 } },
+                { "key": "cache_read_tokens", "value": { "intValue": 20000 } },
+                { "key": "cache_creation_tokens", "value": { "intValue": 1500 } }
+              ]
+            },
+            {
+              "timeUnixNano": "1765360807000000000",
+              "body": { "stringValue": "claude_code.tool_decision" },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "tool_decision" } },
+                { "key": "session.id", "value": { "stringValue": "aaaaaaaa-0000-4000-8000-000000000001" } },
+                { "key": "decision", "value": { "stringValue": "accept" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

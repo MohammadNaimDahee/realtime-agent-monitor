@@ -2,6 +2,13 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **Gemini CLI support.** Sessions appear live from Gemini CLI's chat recordings (`~/.gemini/tmp/*/chats/*.jsonl`). Optional hooks, added by `fleetperch init` after asking, flag approval waits and finished turns.
+- **OpenTelemetry receiver.** Any agent can send OTLP/HTTP (JSON or protobuf) to `http://127.0.0.1:7420/v1/logs`, `/v1/traces` and `/v1/metrics`. FleetPerch understands Claude Code, Codex CLI and Gemini CLI telemetry and the GenAI semantic conventions. OTLP data from agents whose logs are already read is ignored unless you run `fleetperch otlp --include <agent>`.
+
 ## 0.2.1 - 2026-12-11
 
 Run `fleetperch init` after updating: it adds one Claude Code hook for questions.

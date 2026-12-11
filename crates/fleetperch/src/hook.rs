@@ -22,6 +22,12 @@ pub fn run(agent: &str, data_dir: Option<&std::path::PathBuf>) {
             eprintln!("{} hook: {e:#}", brand::BIN);
         }
     }
+    if agent == fleetperch_adapters::gemini::ID {
+        // Gemini CLI parses a hook's stdout as JSON: an empty object means "no opinion".
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(b"{}");
+        let _ = out.flush();
+    }
 }
 
 fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result<()> {
@@ -40,9 +46,11 @@ fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result
     let addr = SocketAddr::from(([127, 0, 0, 1], info.port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
     stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-    let is_prompt = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .is_some_and(|v| waits_for_answer(&v));
+    // Only Claude Code's prompts can be answered from the dashboard.
+    let is_prompt = agent == fleetperch_adapters::claude_code::ID
+        && serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .is_some_and(|v| waits_for_answer(&v));
     stream.set_read_timeout(Some(if is_prompt {
         PROMPT_READ_TIMEOUT
     } else {

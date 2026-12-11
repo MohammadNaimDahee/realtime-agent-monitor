@@ -53,6 +53,7 @@ export default defineConfig({
             { label: 'Approve or deny from the dashboard', link: '/docs/approvals/' },
             { label: 'Subagents', link: '/docs/subagents/' },
             { label: 'Choosing what to monitor', link: '/docs/choosing-what-to-monitor/' },
+            { label: 'OpenTelemetry (OTLP)', link: '/docs/opentelemetry/' },
           ],
         },
         {

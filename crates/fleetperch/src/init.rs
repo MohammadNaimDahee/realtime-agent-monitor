@@ -77,7 +77,7 @@ fn claude_settings_path() -> Option<PathBuf> {
         .map(|d| d.join("settings.json"))
 }
 
-fn hook_command() -> Result<String> {
+fn hook_command(agent: &str) -> Result<String> {
     let exe = std::env::current_exe().context("locating the fleetperch binary")?;
     let exe = exe.canonicalize().unwrap_or(exe);
     if exe.components().any(|c| c.as_os_str() == "target") {
@@ -86,7 +86,62 @@ fn hook_command() -> Result<String> {
             exe.display()
         );
     }
-    Ok(format!("\"{}\" hook claude-code", exe.display()))
+    Ok(format!("\"{}\" hook {agent}", exe.display()))
+}
+
+/// Gemini CLI hook events FleetPerch listens to: lifecycle and attention only, so no hook runs
+/// on every tool call (the chat recording already covers tool activity).
+const GEMINI_EVENTS: &[&str] = &[
+    "SessionStart",
+    "SessionEnd",
+    "BeforeAgent",
+    "AfterAgent",
+    "Notification",
+];
+
+/// Gemini CLI hook timeouts are in milliseconds. Our hook returns within a second or two even
+/// when the daemon hangs (its own connect, write and read timeouts).
+const GEMINI_TIMEOUT_MS: u32 = 5000;
+
+/// `~/.gemini/settings.json` (or under `GEMINI_CLI_HOME`), when Gemini CLI looks installed.
+fn gemini_settings_path() -> Option<PathBuf> {
+    let dir = std::env::var_os("GEMINI_CLI_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)?
+        .join(".gemini");
+    dir.exists().then(|| dir.join("settings.json"))
+}
+
+/// Pure transformation (tested): add our Gemini CLI hook entries, replacing earlier ones of ours.
+pub fn add_gemini_hooks(mut settings: Value, command: &str) -> Value {
+    if !settings.is_object() {
+        settings = json!({});
+    }
+    let root = settings.as_object_mut().expect("object");
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    if !hooks.is_object() {
+        *hooks = json!({});
+    }
+    let hooks = hooks.as_object_mut().expect("object");
+    for ev in GEMINI_EVENTS {
+        let list = hooks.entry(*ev).or_insert_with(|| json!([]));
+        if !list.is_array() {
+            *list = json!([]);
+        }
+        let arr = list.as_array_mut().expect("array");
+        arr.retain(|e| !is_ours(e));
+        arr.push(gemini_entry(command));
+    }
+    settings
+}
+
+fn gemini_entry(command: &str) -> Value {
+    json!({ "hooks": [{
+        "type": "command",
+        "name": brand::BIN,
+        "command": command,
+        "timeout": GEMINI_TIMEOUT_MS,
+    }] })
 }
 
 fn is_ours(entry: &Value) -> bool {
@@ -96,7 +151,9 @@ fn is_ours(entry: &Value) -> bool {
         .is_some_and(|hs| {
             hs.iter().any(|h| {
                 h.get("command").and_then(Value::as_str).is_some_and(|c| {
-                    c.contains(&format!("{} hook", brand::BIN)) || c.contains(" hook claude-code")
+                    c.contains(&format!("{} hook", brand::BIN))
+                        || c.contains(" hook claude-code")
+                        || (c.contains(brand::BIN) && c.ends_with(" hook gemini"))
                 })
             })
         })
@@ -135,7 +192,8 @@ pub fn add_claude_hooks(mut settings: Value, command: &str) -> Value {
 }
 
 /// Pure transformation (tested): remove our hook entries and any containers left empty by that.
-pub fn remove_claude_hooks(mut settings: Value) -> Value {
+/// Claude Code and Gemini CLI share this `hooks` layout.
+pub fn remove_hooks(mut settings: Value) -> Value {
     if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
         let mut empty = Vec::new();
         for (k, v) in hooks.iter_mut() {
@@ -213,11 +271,58 @@ pub fn install(yes: bool) -> Result<()> {
         );
     }
     println!();
+    install_claude(yes)?;
+    install_gemini(yes)
+}
 
+/// Gemini CLI: optional hooks for "waiting for approval", "finished" and session start/end.
+/// Asked separately from Claude Code; skipped when Gemini CLI is not installed.
+fn install_gemini(yes: bool) -> Result<()> {
+    let Some(path) = gemini_settings_path() else {
+        return Ok(());
+    };
+    let command = hook_command(fleetperch_adapters::gemini::ID)?;
+    let before = read_json(&path)?;
+    let after = add_gemini_hooks(before.clone(), &command);
+    println!();
+    if before == after {
+        println!("Gemini CLI hooks are already installed.");
+        return Ok(());
+    }
+    println!(
+        "Gemini CLI: add hooks to {} so {} can tell you when Gemini waits for your",
+        path.display(),
+        brand::NAME
+    );
+    println!(
+        "approval or finishes a turn. Hooks used: {}.",
+        GEMINI_EVENTS.join(", ")
+    );
+    println!(
+        "They return immediately and do nothing when {} is not running. Without them,\n\
+         {} still shows Gemini CLI sessions from its chat recordings.\n",
+        brand::NAME,
+        brand::NAME
+    );
+    println!("Added to \"hooks\" (one entry per event):");
+    println!(
+        "{}\n",
+        serde_json::to_string_pretty(&gemini_entry(&command))?
+    );
+    if !yes && !confirm("Apply this change to Gemini CLI's settings?") {
+        println!("No changes made to Gemini CLI.");
+        return Ok(());
+    }
+    write_atomic(&path, &after)?;
+    println!("Done. Undo any time with `{} uninstall`.", brand::BIN);
+    Ok(())
+}
+
+fn install_claude(yes: bool) -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };
-    let command = hook_command()?;
+    let command = hook_command(fleetperch_adapters::claude_code::ID)?;
     let before = read_json(&path)?;
     let after = add_claude_hooks(before.clone(), &command);
     if before == after {
@@ -278,13 +383,29 @@ pub fn install(yes: bool) -> Result<()> {
 /// After an update: if the user installed our hooks and this version would write them
 /// differently, say so. Never changes anything (that stays `init`, with consent).
 pub fn check() -> Result<()> {
-    let Some(path) = claude_settings_path() else {
-        return Ok(());
-    };
-    let Ok(before) = read_json(&path) else {
-        return Ok(());
-    };
-    let ours = before
+    let exe = std::env::current_exe().context("locating the fleetperch binary")?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let claude = format!(
+        "\"{}\" hook {}",
+        exe.display(),
+        fleetperch_adapters::claude_code::ID
+    );
+    check_one("Claude Code", claude_settings_path(), |v| {
+        add_claude_hooks(v, &claude)
+    });
+    let gemini = format!(
+        "\"{}\" hook {}",
+        exe.display(),
+        fleetperch_adapters::gemini::ID
+    );
+    check_one("Gemini CLI", gemini_settings_path(), |v| {
+        add_gemini_hooks(v, &gemini)
+    });
+    Ok(())
+}
+
+fn has_our_hooks(settings: &Value) -> bool {
+    settings
         .get("hooks")
         .and_then(Value::as_object)
         .is_some_and(|h| {
@@ -292,47 +413,56 @@ pub fn check() -> Result<()> {
                 .filter_map(Value::as_array)
                 .flatten()
                 .any(is_ours)
-        });
-    if !ours {
-        return Ok(());
+        })
+}
+
+/// Report whether one agent's installed hooks match what this version would write.
+fn check_one(name: &str, path: Option<PathBuf>, add: impl Fn(Value) -> Value) {
+    let Some(before) = path.and_then(|p| read_json(&p).ok()) else {
+        return;
+    };
+    if !has_our_hooks(&before) {
+        return;
     }
-    let exe = std::env::current_exe().context("locating the fleetperch binary")?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    let command = format!("\"{}\" hook claude-code", exe.display());
-    if add_claude_hooks(before.clone(), &command) != before {
+    if add(before.clone()) != before {
         println!(
-            "This version changes {}'s Claude Code hooks. Run `{} init` to review and apply the change.",
+            "This version changes {}'s {name} hooks. Run `{} init` to review and apply the change.",
             brand::NAME,
             brand::BIN
         );
     } else {
-        println!("Claude Code hooks are up to date.");
+        println!("{name} hooks are up to date.");
     }
-    Ok(())
 }
 
 pub fn uninstall(yes: bool) -> Result<()> {
-    let Some(path) = claude_settings_path() else {
-        return Ok(());
-    };
-    let before = read_json(&path)?;
-    let after = remove_claude_hooks(before.clone());
-    if before == after {
-        println!("No {} hooks found in {}.", brand::NAME, path.display());
-        return Ok(());
-    }
-    if !yes
-        && !confirm(&format!(
-            "Remove {} hooks from {}?",
-            brand::NAME,
-            path.display()
-        ))
+    let mut found = false;
+    for path in [claude_settings_path(), gemini_settings_path()]
+        .into_iter()
+        .flatten()
     {
-        println!("No changes made.");
-        return Ok(());
+        let before = read_json(&path)?;
+        let after = remove_hooks(before.clone());
+        if before == after {
+            continue;
+        }
+        found = true;
+        if !yes
+            && !confirm(&format!(
+                "Remove {} hooks from {}?",
+                brand::NAME,
+                path.display()
+            ))
+        {
+            println!("No changes made to {}.", path.display());
+            continue;
+        }
+        write_atomic(&path, &after)?;
+        println!("Removed from {}.", path.display());
     }
-    write_atomic(&path, &after)?;
-    println!("Removed.");
+    if !found {
+        println!("No {} hooks found.", brand::NAME);
+    }
     Ok(())
 }
 
@@ -375,14 +505,41 @@ mod tests {
             "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] }
         });
         let added = add_claude_hooks(user.clone(), "\"/x/fleetperch\" hook claude-code");
-        assert_eq!(remove_claude_hooks(added), user);
+        assert_eq!(remove_hooks(added), user);
         let bare = json!({ "model": "opus" });
         assert_eq!(
-            remove_claude_hooks(add_claude_hooks(
+            remove_hooks(add_claude_hooks(
                 bare.clone(),
                 "fleetperch hook claude-code"
             )),
             bare
         );
+    }
+
+    #[test]
+    fn gemini_hooks_merge_and_round_trip() {
+        let user = json!({
+            "theme": "dark",
+            "hooksConfig": { "enabled": true },
+            "hooks": {
+                "AfterAgent": [{ "hooks": [{ "type": "command", "command": "notify-me" }] }],
+                "BeforeTool": [{ "matcher": "run_shell_command", "hooks": [{ "type": "command", "command": "guard.sh" }] }]
+            }
+        });
+        let cmd = "\"/opt/bin/fleetperch\" hook gemini";
+        let once = add_gemini_hooks(user.clone(), cmd);
+        assert_eq!(add_gemini_hooks(once.clone(), cmd), once, "idempotent");
+        let after = once["hooks"]["AfterAgent"].as_array().unwrap();
+        assert_eq!(after.len(), 2, "user's own AfterAgent hook kept");
+        assert_eq!(after[0]["hooks"][0]["command"], "notify-me");
+        assert_eq!(after[1]["hooks"][0]["timeout"], GEMINI_TIMEOUT_MS);
+        assert!(after[1].get("matcher").is_none());
+        assert_eq!(once["hooks"]["BeforeTool"], user["hooks"]["BeforeTool"]);
+        assert!(once["hooks"]["Notification"].is_array());
+        assert!(has_our_hooks(&once) && !has_our_hooks(&user));
+        assert_eq!(remove_hooks(once), user);
+        // A user command that merely mentions "gemini" is not ours.
+        let other = json!({ "hooks": { "AfterAgent": [{ "hooks": [{ "type": "command", "command": "log hook gemini" }] }] } });
+        assert_eq!(remove_hooks(other.clone()), other);
     }
 }

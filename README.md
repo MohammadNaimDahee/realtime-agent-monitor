@@ -52,7 +52,9 @@ All screenshots use generated demo data (`scripts/demo/generate.py`), not real s
 | Codex CLI | Session rollout files | Working |
 | OpenCode | Plugin / event stream | Planned (v1) |
 | GitHub Copilot CLI | Hooks + session state | Planned (v1) |
-| Gemini CLI, Cursor, Aider, any OpenTelemetry agent | Hooks / logs / OTLP | Planned |
+| Gemini CLI | Chat recordings + optional hooks (or OTLP) | New, not yet tested against a live session |
+| Any OpenTelemetry agent | OTLP/HTTP receiver on `127.0.0.1:7420/v1/*` (GenAI conventions) | New |
+| Cursor, Aider | | Planned |
 
 ## How it works
 
@@ -115,7 +117,8 @@ Other commands:
 | `fleetperch update` | Install the latest release and restart (asks first; `--check` only looks) |
 | `fleetperch status` | Is it running, which agents are detected |
 | `fleetperch import --days 30` | Backfill history |
-| `fleetperch uninstall` | Remove the hooks |
+| `fleetperch otlp` | Show the OpenTelemetry receiver and which agents' OTLP data is kept (`--include <agent>`) |
+| `fleetperch uninstall` | Remove the hooks (Claude Code and Gemini CLI) |
 
 ## Develop
 

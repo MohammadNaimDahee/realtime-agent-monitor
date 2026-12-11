@@ -5,6 +5,7 @@ mod daemon;
 mod desktop_notify;
 mod hook;
 mod init;
+mod otlp;
 mod paths;
 mod server;
 mod tailer;
@@ -84,6 +85,16 @@ enum Command {
     },
     /// Show whether the monitor is running and which agents are detected.
     Status,
+    /// Show how to send agents' OpenTelemetry (OTLP) data to FleetPerch, and choose whether to
+    /// keep OTLP data from agents whose session logs are already read.
+    Otlp {
+        /// Also keep OTLP data from this agent (claude-code, codex or gemini). Repeatable.
+        #[arg(long, value_name = "AGENT")]
+        include: Vec<String>,
+        /// Stop keeping OTLP data from this agent (the default). Repeatable.
+        #[arg(long, value_name = "AGENT")]
+        exclude: Vec<String>,
+    },
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
     Hook { agent: String },
@@ -169,6 +180,7 @@ fn main() -> Result<()> {
         Command::Update { check, yes } => update::run(cli.data_dir.as_ref(), check, yes),
         Command::Uninstall { yes } => init::uninstall(yes),
         Command::Status => status(cli.data_dir),
+        Command::Otlp { include, exclude } => otlp_settings(cli.data_dir, &include, &exclude),
         Command::Hook { .. } => unreachable!(),
     }
 }
@@ -203,6 +215,54 @@ fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
             events
         );
     }
+    Ok(())
+}
+
+/// `fleetperch otlp`: the receiver's address, and which log-read agents also keep OTLP data.
+/// The running monitor reads the setting on every request, so changes apply at once.
+fn otlp_settings(data_dir: Option<PathBuf>, include: &[String], exclude: &[String]) -> Result<()> {
+    use fleetperch_adapters::otlp::{OtlpPrefs, PREFS_KEY};
+    let (dir, mut store) = open_store(data_dir.as_ref())?;
+    let tailed: Vec<&'static str> = fleetperch_adapters::all().iter().map(|a| a.id()).collect();
+    for agent in include.iter().chain(exclude) {
+        if !tailed.contains(&agent.as_str()) {
+            anyhow::bail!(
+                "unknown agent `{agent}`: choose from {}. OTLP data from other agents is always kept.",
+                tailed.join(", ")
+            );
+        }
+    }
+    let mut prefs: OtlpPrefs = store.setting(PREFS_KEY)?.unwrap_or_default();
+    if !include.is_empty() || !exclude.is_empty() {
+        prefs.include_tailed.extend(include.iter().cloned());
+        for a in exclude {
+            prefs.include_tailed.remove(a);
+        }
+        store.set_setting(PREFS_KEY, &prefs)?;
+    }
+    let port = paths::read_daemon_info(&dir).map_or(brand::DEFAULT_PORT, |i| i.port);
+    println!("OTLP/HTTP receiver: http://127.0.0.1:{port}/v1/logs, /v1/traces, /v1/metrics");
+    println!("Accepts JSON and protobuf. Metrics are accepted but not stored.\n");
+    println!(
+        "OTLP data from agents whose session logs {} reads:",
+        brand::NAME
+    );
+    for a in &tailed {
+        let kept = prefs.include_tailed.contains(*a);
+        println!(
+            "  {a}: {}",
+            if kept {
+                "kept (events may appear twice: once from logs, once from OTLP)"
+            } else {
+                "ignored (default; the session logs already cover it)"
+            }
+        );
+    }
+    println!("OTLP data from any other agent is always kept.");
+    println!(
+        "\nChange with `{} otlp --include <agent>` or `--exclude <agent>`.",
+        brand::BIN
+    );
     Ok(())
 }
 

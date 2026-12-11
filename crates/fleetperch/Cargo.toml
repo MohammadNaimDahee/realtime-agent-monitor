@@ -25,8 +25,14 @@ dirs.workspace = true
 rust-embed.workspace = true
 mime_guess.workspace = true
 getrandom.workspace = true
+flate2.workspace = true
+prost.workspace = true
+opentelemetry-proto.workspace = true
 axoupdater = { version = "0.10", default-features = false, features = ["github_releases", "blocking"] }
 
 # Linux: D-Bus (pure Rust, no notify-send needed). Windows: native toasts. macOS uses osascript.
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 notify-rust = "4.19"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
