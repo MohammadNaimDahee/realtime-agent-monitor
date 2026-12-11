@@ -16,6 +16,7 @@ mod run;
 mod server;
 mod service;
 mod tailer;
+mod tui;
 mod ui;
 mod update;
 
@@ -107,6 +108,8 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Terminal dashboard for the running monitor.
+    Tui,
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
     Hook {
@@ -223,6 +226,7 @@ fn main() -> Result<()> {
         Command::Update { check, yes } => update::run(cli.data_dir.as_ref(), check, yes),
         Command::Uninstall { yes } => init::uninstall(yes),
         Command::Status => status(cli.data_dir),
+        Command::Tui => tui::run(cli.data_dir.as_ref()),
         Command::Service(a) => service::run_cmd(cli.data_dir.as_ref(), a),
         Command::Doctor => doctor::run(cli.data_dir.as_ref()),
         Command::Export(a) => export::run(cli.data_dir.as_ref(), a),

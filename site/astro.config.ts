@@ -55,6 +55,7 @@ export default defineConfig({
             { label: 'Phone, Slack and Discord notifications', link: '/docs/notifications/' },
             { label: 'Subagents', link: '/docs/subagents/' },
             { label: 'Choosing what to monitor', link: '/docs/choosing-what-to-monitor/' },
+            { label: 'Terminal dashboard (TUI)', link: '/docs/terminal-dashboard/' },
           ],
         },
         {

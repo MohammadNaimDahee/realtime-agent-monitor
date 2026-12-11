@@ -17,6 +17,8 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 - Architecture decision records in `docs/adr/`.
 - `fleetperch run -- <command>`: monitor any terminal agent without an integration (output, typed lines, child processes, exit code). The program runs exactly as usual, also when the monitor is off.
 - **Replay** tab on every session: step through it with play/pause, 1×/4×/16× or skip-idle speed and a scrubber.
+- **`fleetperch tui`: a terminal dashboard.** Live sessions, the attention inbox (resolve with `r`, dismiss with `d`) and the timeline of the session you open, with commands and their exit codes. Keyboard-driven, with `/` to filter.
+- **Desktop app (preview)** in `desktop/`: the dashboard in its own window, with a tray icon to open it, pause notifications or quit. Build it yourself for now; see `desktop/README.md`.
 
 ### Changed
 

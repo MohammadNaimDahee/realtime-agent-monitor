@@ -117,11 +117,20 @@ Other commands:
 | `fleetperch stop` / `restart` | Stop or restart the background monitor |
 | `fleetperch update` | Install the latest release and restart (asks first; `--check` only looks) |
 | `fleetperch status` | Is it running, which agents are detected |
+| `fleetperch tui` | Terminal dashboard: live sessions, attention inbox, session timeline |
 | `fleetperch import --days 30` | Backfill history |
 | `fleetperch uninstall` | Remove the hooks and the OpenCode plugin |
 | `fleetperch service install` | Start at login (launchd, systemd or Windows; asks first; `uninstall` / `status`) |
 | `fleetperch doctor` | Check the setup and say how to fix problems (changes nothing) |
 | `fleetperch export <id>` | Save a session as Markdown or JSON (`--format json`, `-o file`) |
+
+### Terminal dashboard
+
+`fleetperch tui` shows the running monitor in your terminal (handy over SSH or in a tmux pane): live sessions with status, project, branch, model, elapsed time and tokens; the attention inbox, where `r` resolves and `d` dismisses; and the timeline of the session you open with `Enter` (prompts, replies, commands with exit codes, edits). `Tab` switches panes, `j`/`k` move, `/` filters, `q` quits. See the [TUI docs](https://fleetperch.com/docs/terminal-dashboard/).
+
+### Desktop app (preview)
+
+[`desktop/`](desktop/) holds a Tauri app that shows the same dashboard in its own window, with a tray icon (open dashboard, pause notifications, quit) and the monitor started for you. It is a preview, built separately from the main workspace and not in the release downloads yet. See [desktop/README.md](desktop/README.md).
 
 ## Develop
 
