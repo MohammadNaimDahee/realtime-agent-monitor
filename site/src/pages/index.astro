@@ -57,8 +57,8 @@ const features = [
 const agents = [
   { name: 'Claude Code', color: 'var(--claude)', how: 'Session transcripts + hooks', status: 'Working', state: 'ok', href: withBase('/docs/agents/claude-code/') },
   { name: 'Codex CLI', color: 'var(--codex)', how: 'Session rollout files', status: 'Working', state: 'ok', href: withBase('/docs/agents/codex-cli/') },
+  { name: 'OpenCode', color: 'var(--opencode)', how: 'Plugin + read-only history import', status: 'Working', state: 'ok', href: withBase('/docs/agents/opencode/') },
   { name: 'GitHub Copilot CLI', color: 'var(--copilot)', how: 'Session state + hooks', status: 'Working', state: 'ok', href: withBase('/docs/agents/github-copilot-cli/') },
-  { name: 'OpenCode', color: 'var(--opencode)', how: 'Plugin / event stream', status: 'Planned (v1)', state: 'v1', href: withBase('/docs/agents/opencode/') },
   { name: 'Gemini CLI, Cursor, Aider, any OpenTelemetry agent', color: 'var(--muted)', how: 'Hooks / logs / OTLP', status: 'Planned', state: 'later' },
 ];
 
@@ -80,7 +80,7 @@ const faq = [
   },
   {
     q: 'Which agents work today?',
-    a: 'Claude Code, Codex CLI and GitHub Copilot CLI work end to end. OpenCode is planned for v1. Gemini CLI, Cursor, Aider and OpenTelemetry agents are planned after that.',
+    a: 'Claude Code, Codex CLI, OpenCode and GitHub Copilot CLI work end to end. Gemini CLI, Cursor, Aider and OpenTelemetry agents are planned after that.',
   },
   {
     q: 'Does any of my data leave my machine?',

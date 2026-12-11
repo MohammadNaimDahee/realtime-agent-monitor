@@ -263,7 +263,7 @@ pub fn confirm(question: &str) -> bool {
 
 pub fn install(yes: bool) -> Result<()> {
     println!("{} setup\n", brand::NAME);
-    println!("Session logs are read automatically. Nothing to configure for:");
+    println!("Agents found on this machine:");
     for a in fleetperch_adapters::all() {
         println!(
             "  {} {}",
@@ -271,11 +271,16 @@ pub fn install(yes: bool) -> Result<()> {
             a.display_name()
         );
     }
-    println!();
+    println!("Session logs (Claude Code, Codex, Copilot CLI) and OpenCode's history are read automatically. Hooks and plugins add");
+    println!("real-time attention signals; each change below is shown and asked for first.\n");
+    // Each agent's setup is independent: a problem with one must not stop the other.
     note_dev_build();
-    install_claude(yes)?;
+    let claude = install_claude(yes);
     println!();
-    copilot::install(yes)
+    let copilot = copilot::install(yes);
+    println!();
+    let opencode = crate::opencode_plugin::install(yes);
+    claude.and(copilot).and(opencode)
 }
 
 fn install_claude(yes: bool) -> Result<()> {
@@ -343,8 +348,10 @@ fn install_claude(yes: bool) -> Result<()> {
 /// After an update: if the user installed our hooks and this version would write them
 /// differently, say so. Never changes anything (that stays `init`, with consent).
 pub fn check() -> Result<()> {
-    check_claude()?;
-    copilot::check()
+    let claude = check_claude();
+    let copilot = copilot::check();
+    let opencode = crate::opencode_plugin::check();
+    claude.and(copilot).and(opencode)
 }
 
 fn check_claude() -> Result<()> {
@@ -382,8 +389,10 @@ fn check_claude() -> Result<()> {
 }
 
 pub fn uninstall(yes: bool) -> Result<()> {
-    uninstall_claude(yes)?;
-    copilot::uninstall(yes)
+    let claude = uninstall_claude(yes);
+    let copilot = copilot::uninstall(yes);
+    let opencode = crate::opencode_plugin::uninstall(yes);
+    claude.and(copilot).and(opencode)
 }
 
 fn uninstall_claude(yes: bool) -> Result<()> {

@@ -30,5 +30,5 @@ _Last reviewed: 10 December 2026. FleetPerch is in early development; see [suppo
 ## When is FleetPerch not the right tool?
 
 - You need a **shared team dashboard** across many machines. FleetPerch deliberately has no central server.
-- You need to monitor an agent FleetPerch does not support yet, such as OpenCode (planned for v1), Gemini CLI, Cursor or Aider (planned).
+- You need to monitor an agent FleetPerch does not support yet, such as Gemini CLI, Cursor or Aider (planned).
 - You want to **block** commands. FleetPerch observes and flags; it does not block.

@@ -123,7 +123,7 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
 | `fleetperch update` | Installs the latest release and restarts the monitor (asks first; `--check` only looks). Installs from Homebrew, cargo or source are told the command that updates them. It contacts GitHub only when you run it. |
 | `fleetperch status` | Shows whether the monitor is running and which agents are detected. |
 | `fleetperch import --days 30` | Backfills agent history without starting the server. |
-| `fleetperch init` / `fleetperch uninstall` | Adds or removes the Claude Code hooks. |
+| `fleetperch init` / `fleetperch uninstall` | Adds or removes the Claude Code hooks and the [OpenCode plugin](/docs/agents/opencode/). |
 | `fleetperch service install` | Starts FleetPerch when you log in (launchd on macOS, systemd on Linux, the Run key on Windows). Shows the change and asks first; `service uninstall` removes it. See [start at login](/docs/commands/). |
 | `fleetperch doctor` | Checks the setup (monitor, data, agents, hooks, service, notifications) and says how to fix each problem. Changes nothing. |
 | `fleetperch export <session-id>` | Saves one session as Markdown or JSON (`--format json`, `-o file`). |

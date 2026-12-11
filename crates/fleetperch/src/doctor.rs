@@ -328,6 +328,19 @@ fn agent_checks() -> Vec<Check> {
     let mut found = 0;
     for a in fleetperch_adapters::all() {
         let roots = a.log_roots();
+        // Agents without log files (OpenCode: plugin + database) are found by `detect`.
+        if roots.is_empty() {
+            if a.detect() {
+                found += 1;
+                v.push(Check::ok(format!("{}: found", a.display_name())));
+            } else {
+                v.push(Check::info(
+                    format!("{}: not found", a.display_name()),
+                    None,
+                ));
+            }
+            continue;
+        }
         let root = roots
             .iter()
             .find(|r| r.exists())
@@ -347,7 +360,7 @@ fn agent_checks() -> Vec<Check> {
     if found == 0 {
         v.push(Check::warn(
             "No supported agent's sessions found",
-            "run a supported agent once; set CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME if it keeps data elsewhere",
+            "run a supported agent once; set CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME or XDG_DATA_HOME if it keeps data elsewhere",
         ));
     }
     v
@@ -375,6 +388,23 @@ fn integration_checks() -> Vec<Check> {
             format!("`{} init` updates them", bin()),
         ),
     };
+    use crate::opencode_plugin::Health;
+    let opencode = match crate::opencode_plugin::health() {
+        Health::NoOpenCode => Check::info("OpenCode plugin: OpenCode not found", None),
+        Health::Current => Check::ok("OpenCode plugin installed"),
+        Health::NotInstalled => Check::warn(
+            "OpenCode plugin not installed (needed for live OpenCode sessions)",
+            format!("`{} init` shows the files and asks first", bin()),
+        ),
+        Health::Outdated => Check::warn(
+            "OpenCode plugin is from another version",
+            format!("`{} init` updates it", bin()),
+        ),
+        Health::Foreign => Check::warn(
+            "OpenCode plugin folder holds files FleetPerch didn't write",
+            "remove or rename that folder, then run init again",
+        ),
+    };
     let claude = match init::hooks_state() {
         HooksState::NoClaude => Check::info("Claude Code hooks: Claude Code not found", None),
         HooksState::Current => Check::ok(format!("Claude Code hooks installed ({settings})")),
@@ -391,7 +421,7 @@ fn integration_checks() -> Vec<Check> {
             "fix the file in an editor; FleetPerch never changes a file it can't parse",
         ),
     };
-    vec![claude, copilot]
+    vec![claude, copilot, opencode]
 }
 
 #[cfg(test)]

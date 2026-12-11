@@ -12,3 +12,4 @@ the next number and mark the old one "Superseded by NNNN".
 | [0004](0004-approvals-via-blocking-hooks-fail-open.md) | Dashboard approvals through blocking hooks that fail open | Accepted |
 | [0005](0005-macos-notifications-via-osascript.md) | macOS desktop notifications through osascript | Accepted |
 | [0006](0006-opt-in-remote-notification-channels.md) | Opt-in remote notification channels | Accepted |
+| [0007](0007-opencode-plugin-and-readonly-db-import.md) | OpenCode through a plugin plus a read-only database import | Accepted |

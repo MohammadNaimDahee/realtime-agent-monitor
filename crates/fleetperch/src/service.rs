@@ -92,7 +92,6 @@ pub const AGENT_ENV: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "COPILOT_HOME",
-    "OPENCODE_DATA_DIR",
     "XDG_DATA_HOME",
     "XDG_CONFIG_HOME",
 ];

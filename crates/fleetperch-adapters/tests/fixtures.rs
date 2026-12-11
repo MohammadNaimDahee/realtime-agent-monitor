@@ -425,3 +425,150 @@ fn copilot_hooks() {
     );
     assert!(a.handle_hook(&serde_json::json!({}), 1).is_empty());
 }
+
+/// The OpenCode fixture holds plugin envelopes, one per line, fed through the hook path.
+fn opencode_batch() -> Batch {
+    use fleetperch_adapters::opencode::OpenCode;
+    let text = std::fs::read_to_string(fixture("opencode/events.jsonl")).unwrap();
+    let a = OpenCode::default();
+    let mut out = Batch::default();
+    for line in text.lines() {
+        // The daemon answers malformed bodies with 400 before reaching the adapter.
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            out.extend(a.handle_hook(&v, 1));
+        }
+    }
+    out
+}
+
+#[test]
+fn opencode_plugin_events() {
+    let b = opencode_batch();
+    use EventKind::*;
+    assert_eq!(
+        kinds(&b),
+        vec![
+            SessionStart,
+            Prompt,
+            Thinking,
+            CommandExec,
+            CommandExec,
+            ToolResult,
+            FileEdit,
+            ToolResult,
+            ToolCall,
+            ToolResult,
+            Usage,
+            PermissionRequest,
+            ToolResult,
+            PermissionRequest,
+            ToolResult,
+            AssistantMessage,
+            SubagentStart,
+            Usage,
+            Error,
+            Idle
+        ]
+    );
+    let sid = "ses_3f2a9c0e1ffeAbCdEf012345";
+    assert!(b
+        .events
+        .iter()
+        .all(|e| e.session_id == sid && e.agent == "opencode"));
+    assert!(
+        b.events.iter().all(|e| e.ts >= 1_765_447_200_000),
+        "source timestamps used"
+    );
+    assert_eq!(
+        b.events[1].summary,
+        "Fix the failing login test and push the fix"
+    );
+    let cmd = &b.events[3];
+    assert_eq!(cmd.id, "oc:ses_3f2a9c0e1ffeAbCdEf012345:tool:toolu_01");
+    assert_eq!(cmd.payload["command"], "npm test -- login");
+    let result = &b.events[5];
+    assert_eq!(result.parent_id.as_deref(), Some(cmd.id.as_str()));
+    assert_eq!(result.payload["exit_code"], 1);
+    assert_eq!(result.payload["is_error"], true);
+    assert!(result.summary.starts_with("exit 1: FAIL"));
+    let edit = &b.events[6];
+    assert_eq!(
+        edit.payload["path"],
+        "/home/dev/projects/demo-app/src/login.ts"
+    );
+    assert_eq!(edit.payload["edits"][0]["new_string"], "'Invalid password'");
+    let usage = &b.events[10].payload;
+    assert_eq!(usage["output"], 350, "reasoning counted as output");
+    assert_eq!(usage["cache_read"], 9000);
+    assert_eq!(usage["model"], "claude-sonnet-5");
+    let perm = &b.events[11];
+    assert_eq!(
+        perm.summary,
+        "Wants to use bash git push --force origin main"
+    );
+    assert_eq!(b.events[12].parent_id.as_deref(), Some(perm.id.as_str()));
+    let ask = &b.events[13];
+    assert_eq!(
+        ask.summary,
+        "Asks: Push to a branch instead? (Yes, new branch / No)"
+    );
+    assert_eq!(b.events[14].parent_id.as_deref(), Some(ask.id.as_str()));
+    assert_eq!(
+        b.events[15].summary,
+        "Fixed the message and pushed it to a new branch."
+    );
+    assert_eq!(b.events[18].summary, "APIError: Overloaded");
+    assert_eq!(
+        b.events[19].id,
+        "oc:ses_3f2a9c0e1ffeAbCdEf012345:idle:msg_c0d5a0003ffe01AsstMsg0002"
+    );
+    let title = b.sessions.iter().rev().find_map(|p| p.title.clone());
+    assert_eq!(title.as_deref(), Some("Fix failing login test"));
+    let model = b.sessions.iter().find_map(|p| p.model.clone());
+    assert_eq!(model.as_deref(), Some("claude-sonnet-5"));
+    let cwd = b.sessions.iter().find_map(|p| p.cwd.clone());
+    assert_eq!(cwd.as_deref(), Some("/home/dev/projects/demo-app"));
+}
+
+#[test]
+fn opencode_ingest_is_idempotent_and_raises_attention() {
+    let b = opencode_batch();
+    let mut store = Store::open_in_memory().unwrap();
+    let now = 1_765_447_200_000 + 16_000;
+    let first = store.ingest(b.clone(), now).unwrap();
+    let rules: Vec<&str> = first.attention.iter().map(|a| a.rule_id.as_str()).collect();
+    for rule in [
+        "attention.waiting",
+        "attention.question",
+        "attention.error",
+        "attention.finished",
+    ] {
+        assert!(rules.contains(&rule), "{rule} missing from {rules:?}");
+    }
+    // The permission and the question were answered: their items are resolved.
+    for rule in ["attention.waiting", "attention.question"] {
+        let a = first
+            .attention
+            .iter()
+            .rev()
+            .find(|a| a.rule_id == rule)
+            .unwrap();
+        assert_eq!(
+            a.status,
+            fleetperch_core::AttentionStatus::Resolved,
+            "{rule}"
+        );
+    }
+    // 20 events in the batch; the tool part seen running, then completed, is stored once.
+    assert_eq!(first.events.len(), 19);
+    let second = store.ingest(b, now).unwrap();
+    assert!(second.events.is_empty());
+    let s = store
+        .session("ses_3f2a9c0e1ffeAbCdEf012345")
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.agent, "opencode");
+    assert_eq!(s.title.as_deref(), Some("Fix failing login test"));
+    assert_eq!(s.tokens_out, 350 + 80);
+    assert_eq!(s.status, fleetperch_core::SessionStatus::Idle);
+}

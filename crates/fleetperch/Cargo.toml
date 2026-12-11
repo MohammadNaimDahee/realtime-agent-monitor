@@ -19,6 +19,8 @@ fleetperch-adapters.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Read-only access to OpenCode's database for history import.
+rusqlite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tokio.workspace = true
@@ -29,7 +31,6 @@ dirs.workspace = true
 rust-embed.workspace = true
 mime_guess.workspace = true
 getrandom.workspace = true
-rusqlite.workspace = true
 chrono.workspace = true
 # Remote notifications (opt-in). Same version/features axoupdater already pulls in: no new crates.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
