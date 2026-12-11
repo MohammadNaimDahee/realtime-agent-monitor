@@ -8,3 +8,6 @@ pub const ENV_HOME: &str = "FLEETPERCH_HOME";
 pub const DEFAULT_PORT: u16 = 7420;
 pub const TOKEN_HEADER: &str = "x-fleetperch-token";
 pub const TAGLINE: &str = "Open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot.";
+/// Reverse-DNS label of the login service (macOS LaunchAgent label; the base name of the
+/// systemd user unit, XDG autostart entry and Windows Run value is `BIN` / `NAME`).
+pub const SERVICE_LABEL: &str = "com.fleetperch.daemon";

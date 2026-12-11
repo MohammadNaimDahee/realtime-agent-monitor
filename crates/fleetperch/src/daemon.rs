@@ -57,9 +57,16 @@ fn request(port: u16, method: &str, path: &str, token: Option<&str>) -> Result<(
 /// The monitor that `daemon.json` points at, if it is running and answers as ours.
 pub fn running(dir: &Path) -> Option<DaemonInfo> {
     let info = paths::read_daemon_info(dir)?;
-    let (status, body) = request(info.port, "GET", "/api/health", None).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
-    (status == 200 && v["name"] == brand::NAME).then_some(info)
+    answers_on(info.port).then_some(info)
+}
+
+/// Some FleetPerch (for any data directory) answers on this port.
+pub fn answers_on(port: u16) -> bool {
+    let Ok((status, body)) = request(port, "GET", "/api/health", None) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&body)
+        .is_ok_and(|v| status == 200 && v["name"] == brand::NAME)
 }
 
 fn port_free(port: u16) -> bool {

@@ -4,7 +4,7 @@
 //! installers (shell / PowerShell) carry an install receipt and are updated in place;
 //! other installs are told which command updates them.
 
-use crate::{daemon, init, paths};
+use crate::{daemon, init, paths, service};
 use anyhow::{Context, Result};
 use axoupdater::AxoUpdater;
 use fleetperch_core::brand;
@@ -121,8 +121,14 @@ pub fn run(data_dir: Option<&PathBuf>, check_only: bool, yes: bool) -> Result<()
     println!("Updated {} to {latest}.", brand::NAME);
 
     if let Some(args) = was_running {
-        daemon::stop(&dir)?;
-        let info = daemon::spawn(&exe, data_dir, &args)?;
+        // Restart through the login service when it runs the monitor, so it stays supervised.
+        let info = match service::restart_managed(data_dir)? {
+            Some(info) => info,
+            None => {
+                daemon::stop(&dir)?;
+                daemon::spawn(&exe, data_dir, &args)?
+            }
+        };
         daemon::print_started(&info);
     } else {
         println!("Start it with `{} start`.", brand::BIN);

@@ -124,9 +124,13 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
 | `fleetperch status` | Shows whether the monitor is running and which agents are detected. |
 | `fleetperch import --days 30` | Backfills agent history without starting the server. |
 | `fleetperch init` / `fleetperch uninstall` | Adds or removes the Claude Code hooks. |
+| `fleetperch service install` | Starts FleetPerch when you log in (launchd on macOS, systemd on Linux, the Run key on Windows). Shows the change and asks first; `service uninstall` removes it. See [start at login](/docs/commands/). |
+| `fleetperch doctor` | Checks the setup (monitor, data, agents, hooks, service, notifications) and says how to fix each problem. Changes nothing. |
+| `fleetperch export <session-id>` | Saves one session as Markdown or JSON (`--format json`, `-o file`). |
 
 ## Next steps
 
 - [Monitor Claude Code](/docs/agents/claude-code/) and [monitor Codex CLI](/docs/agents/codex-cli/): exactly what is read.
 - [Attention inbox and rules](/docs/attention-inbox/): what gets flagged and why.
+- [Start at login, check your setup and export sessions](/docs/commands/).
 - [Privacy and security](/docs/privacy-security/): what stays on your machine.

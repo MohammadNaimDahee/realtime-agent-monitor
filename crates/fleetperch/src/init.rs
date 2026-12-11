@@ -70,7 +70,54 @@ pub fn permission_hook_installed() -> bool {
     })
 }
 
-fn claude_settings_path() -> Option<PathBuf> {
+/// Read-only state of our Claude Code hooks (for `fleetperch doctor`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum HooksState {
+    /// No Claude Code configuration directory.
+    NoClaude,
+    /// `settings.json` exists but is not valid JSON.
+    Unreadable,
+    NotInstalled,
+    /// Installed, but this version would write them differently (`init` updates them).
+    Outdated,
+    Current,
+}
+
+pub fn hooks_state() -> HooksState {
+    let Some(path) = claude_settings_path() else {
+        return HooksState::NoClaude;
+    };
+    if !path.parent().is_some_and(Path::exists) {
+        return HooksState::NoClaude;
+    }
+    let Ok(settings) = read_json(&path) else {
+        return HooksState::Unreadable;
+    };
+    let ours = settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .is_some_and(|h| {
+            h.values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .any(is_ours)
+        });
+    if !ours {
+        return HooksState::NotInstalled;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return HooksState::Current;
+    };
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let command = format!("\"{}\" hook claude-code", exe.display());
+    if add_claude_hooks(settings.clone(), &command) == settings {
+        HooksState::Current
+    } else {
+        HooksState::Outdated
+    }
+}
+
+pub fn claude_settings_path() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))

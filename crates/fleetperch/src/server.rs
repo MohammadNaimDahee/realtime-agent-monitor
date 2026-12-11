@@ -4,7 +4,7 @@
 
 use crate::approvals::{self, ApprovalPrefs, Approvals, Decision, PendingView};
 use crate::tailer::lock;
-use crate::{desktop_notify, ui};
+use crate::{desktop_notify, export, ui};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
@@ -202,6 +202,7 @@ pub fn router(state: Shared) -> Router {
         .route("/sessions/{id}/events", get(events))
         .route("/sessions/{id}/summary", get(summary))
         .route("/sessions/{id}/tools", get(session_tools))
+        .route("/sessions/{id}/export", get(export_session))
         .route("/events/{id}", get(event))
         .route("/attention", get(attention))
         .route("/attention/dismiss-all", post(dismiss_all))
@@ -371,6 +372,40 @@ async fn subagent_counts(State(st): State<Shared>) -> ApiResult {
 
 async fn summary(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(with_store(&st, move |s| s.session_summary(&id)).await?).into_response())
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    format: Option<export::Format>,
+}
+
+/// One session as a Markdown or JSON download (events were redacted before storage).
+async fn export_session(
+    State(st): State<Shared>,
+    Path(id): Path<String>,
+    Query(q): Query<ExportQuery>,
+) -> ApiResult {
+    let format = q.format.unwrap_or(export::Format::Md);
+    let Some((session, events)) = with_store(&st, move |s| export::load(s, &id)).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let name = export::file_name(&session.id, format);
+    let body = tokio::task::spawn_blocking(move || export::render(format, &session, &events))
+        .await
+        .map_err(anyhow::Error::from)??;
+    Ok((
+        [
+            (header::CONTENT_TYPE, format.content_type().to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 /// Tools the agent and each subagent run could use in this session (from its logs).
