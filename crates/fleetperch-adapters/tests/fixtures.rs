@@ -23,6 +23,68 @@ fn parse_file(adapter: &dyn Adapter, path: &Path) -> Batch {
     out
 }
 
+#[test]
+fn claude_agent_team_messages_and_nested_runs() {
+    let a = ClaudeCode::default();
+    let main = fixture("claude-code/team/44444444-4444-4444-8444-444444444444.jsonl");
+    let subs = fixture("claude-code/team/44444444-4444-4444-8444-444444444444/subagents");
+    let mut b = parse_file(&a, &main);
+    b.extend(parse_file(&a, &subs.join("agent-a1.jsonl")));
+    b.extend(parse_file(&a, &subs.join("agent-b2.jsonl")));
+
+    let send = b
+        .events
+        .iter()
+        .find(|e| e.id == "cc:tool:toolu_M1")
+        .unwrap();
+    assert_eq!(send.kind, EventKind::ToolCall);
+    assert_eq!(send.summary, "Message to a1: Also update docs");
+    assert_eq!(send.payload["recipient"], "a1");
+    let report = b
+        .events
+        .iter()
+        .find(|e| e.kind == EventKind::Prompt && e.payload["peer_from"] == "a1")
+        .unwrap();
+    assert_eq!(report.payload["peer_handback"], true);
+    assert_eq!(report.payload["peer_name"], "worker");
+    // Messages from the coordinator (no sender run) are plain prompts of the run.
+    assert!(b
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::Prompt && e.payload.get("peer_from").is_none())
+        .all(|e| e.payload.get("peer_handback").is_none()));
+
+    let mut store = Store::open_in_memory().unwrap();
+    store.ingest(b, 0).unwrap();
+    let s = store
+        .session_summary("44444444-4444-4444-8444-444444444444")
+        .unwrap();
+    let runs: Vec<_> = s
+        .subagent_runs
+        .iter()
+        .map(|r| (r.id.as_str(), r.name.as_str(), r.parent.as_deref()))
+        .collect();
+    assert_eq!(
+        runs,
+        [("a1", "worker", None), ("b2", "checker", Some("a1"))],
+        "b2 was launched by a1"
+    );
+    let msgs: Vec<_> = s
+        .messages
+        .iter()
+        .map(|m| (m.from.as_deref(), m.to.as_deref(), m.handback))
+        .collect();
+    assert_eq!(
+        msgs,
+        [
+            (None, Some("a1"), false),
+            (Some("b2"), Some("a1"), false),
+            (Some("a1"), None, true),
+        ],
+        "b2's message to a1 is listed once although both transcripts record it"
+    );
+}
+
 fn kinds(b: &Batch) -> Vec<EventKind> {
     b.events.iter().map(|e| e.kind).collect()
 }

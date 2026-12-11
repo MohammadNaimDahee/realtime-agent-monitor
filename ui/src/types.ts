@@ -205,8 +205,24 @@ export interface SessionSummary {
   issues: EventRef[];
   subagents: EventRef[];
   subagent_runs: SubagentRun[];
+  /** Messages between the session's agents, oldest first (absent from older daemons). */
+  messages?: AgentMessage[];
   outcome: EventRef | null;
   last_prompt: EventRef | null;
+}
+
+/** A message one agent of a session sent another (launches and final reports are on the runs). */
+export interface AgentMessage {
+  /** The event that carries it: load it for the full text. */
+  id: string;
+  ts: number;
+  /** Sender run id; `null` is the main agent. */
+  from: string | null;
+  /** Recipient run id, or the name the sender used; `null` is the main agent. */
+  to: string | null;
+  summary: string;
+  /** The sender's final report, delivered as a message. */
+  handback: boolean;
 }
 
 export type LiveMessage =
@@ -222,6 +238,8 @@ export interface SubagentRun {
   description: string | null;
   /** Event id of the main agent's launch call. */
   launch: string | null;
+  /** The run that launched this one; `null` (or absent) when the main agent did. */
+  parent?: string | null;
   start: number;
   end: number;
   events: number;

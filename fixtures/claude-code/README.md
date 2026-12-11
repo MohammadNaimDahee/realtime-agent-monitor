@@ -1,2 +1,4 @@
 Synthetic Claude Code transcript. Its structure mirrors real transcripts observed on Claude Code 2.x (macOS, 2026-12-10); all content is invented.
 It includes: an injected system-reminder, empty (redacted) thinking, one assistant message split over several lines (same `message.id`), Bash/Edit tool calls, an error tool result, a sidechain (subagent) read of `.env`, a turn_duration record, an unknown record type, a non-JSON line and a truncated last line.
+
+team/: a synthetic agent-team session (all content invented): the main agent launches a `worker` run that launches a nested `checker` run, `SendMessage` calls between them (`to` = run id), incoming peer messages (`origin.kind: "peer"`), a coordinator message and `SubagentHandback` reports. Structure mirrors Claude Code 2.x transcripts observed 2026-12-11.

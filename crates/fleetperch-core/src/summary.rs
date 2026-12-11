@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const MAX_TURNS: usize = 200;
 const MAX_ISSUES: usize = 50;
 const MAX_FILES_PER_TURN: usize = 12;
+const MAX_MESSAGES: usize = 500;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EventRef {
@@ -74,6 +75,8 @@ pub struct SubagentRun {
     pub description: Option<String>,
     /// Event id of the main agent's tool call that launched it.
     pub launch: Option<String>,
+    /// The run that launched this one, when a subagent launched it (`None`: the main agent).
+    pub parent: Option<String>,
     pub start: i64,
     pub end: i64,
     pub events: u32,
@@ -89,6 +92,24 @@ pub struct SubagentRun {
     pub outcome: Option<EventRef>,
     /// Tools it used, most used first.
     pub tool_usage: Vec<Count>,
+}
+
+/// A message one agent of the session sent another: a teammate message, the main agent writing
+/// to a running subagent, or a report delivered as a message. Launches and final reports are on
+/// the runs themselves (`launch`, `outcome`), not here.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentMessage {
+    /// The event that carries it (load it for the full text).
+    pub id: String,
+    pub ts: i64,
+    /// Sender run id; `None` is the main agent.
+    pub from: Option<String>,
+    /// Recipient: a run id, or the name the sender used when it names no run; `None` is the
+    /// main agent.
+    pub to: Option<String>,
+    pub summary: String,
+    /// The sender's final report, delivered as a message.
+    pub handback: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -111,6 +132,8 @@ pub struct SessionSummary {
     pub subagents: Vec<EventRef>,
     /// Subagent runs with their own activity, in start order.
     pub subagent_runs: Vec<SubagentRun>,
+    /// Messages between the session's agents, oldest first (the latest `MAX_MESSAGES`).
+    pub messages: Vec<AgentMessage>,
     pub outcome: Option<EventRef>,
     pub last_prompt: Option<EventRef>,
 }
@@ -129,6 +152,11 @@ struct Row {
     sub_name: Option<String>,
     sub_desc: Option<String>,
     sub_launch: Option<String>,
+    /// Recipient of an agent-to-agent message the event sends.
+    recipient: Option<String>,
+    /// Sender run of an agent-to-agent message the event receives.
+    peer_from: Option<String>,
+    peer_handback: bool,
 }
 
 impl Store {
@@ -140,7 +168,9 @@ impl Store {
                     json_extract(payload, '$.system'),
                     CASE WHEN kind = 'file_edit' THEN payload END,
                     json_extract(payload, '$.subagent_run'), json_extract(payload, '$.subagent'),
-                    json_extract(payload, '$.subagent_desc'), json_extract(payload, '$.subagent_launch')
+                    json_extract(payload, '$.subagent_desc'), json_extract(payload, '$.subagent_launch'),
+                    json_extract(payload, '$.recipient'), json_extract(payload, '$.peer_from'),
+                    json_extract(payload, '$.peer_handback')
              FROM events WHERE session_id = ?1 AND kind != 'usage' ORDER BY ts, seq",
         )?;
         let rows = stmt.query_map(params![session_id], |r| {
@@ -164,6 +194,9 @@ impl Store {
                 sub_name: r.get::<_, Option<String>>(13).unwrap_or(None),
                 sub_desc: r.get::<_, Option<String>>(14).unwrap_or(None),
                 sub_launch: r.get::<_, Option<String>>(15).unwrap_or(None),
+                recipient: r.get::<_, Option<String>>(16).unwrap_or(None),
+                peer_from: r.get::<_, Option<String>>(17).unwrap_or(None),
+                peer_handback: r.get::<_, Option<i64>>(18).unwrap_or(None).unwrap_or(0) != 0,
             })
         })?;
         let mut rows_vec = Vec::new();
@@ -189,6 +222,12 @@ fn build(rows: Vec<Row>) -> SessionSummary {
     let mut run_files: Vec<HashSet<String>> = Vec::new();
     let mut run_tools: Vec<HashMap<String, u32>> = Vec::new();
     let mut turn_tools: Vec<HashMap<String, u32>> = Vec::new();
+    // Launch event id -> the run it was made in (`None`: the main agent).
+    let mut launch_owner: HashMap<String, Option<String>> = HashMap::new();
+    let mut messages: Vec<AgentMessage> = Vec::new();
+    // Sent messages not yet seen arriving, per (sender, recipient), so one message that shows up
+    // on both sides is listed once.
+    let mut in_flight: HashMap<(Option<String>, Option<String>), u32> = HashMap::new();
     let mut push_issue = |r: &EventRef, issues: &mut Vec<EventRef>| {
         if issue_ids.insert(r.id.clone()) {
             issues.push(r.clone());
@@ -198,6 +237,36 @@ fn build(rows: Vec<Row>) -> SessionSummary {
     for row in rows {
         let kind = row.r.kind.as_str();
         *out.counts.entry(kind.to_owned()).or_default() += 1;
+
+        if kind == "subagent_start" {
+            launch_owner.insert(row.r.id.clone(), row.run.clone());
+        }
+        if let Some(to) = row.recipient.as_ref().filter(|_| kind != "prompt") {
+            *in_flight
+                .entry((row.run.clone(), Some(to.clone())))
+                .or_default() += 1;
+            messages.push(AgentMessage {
+                id: row.r.id.clone(),
+                ts: row.r.ts,
+                from: row.run.clone(),
+                to: Some(to.clone()),
+                summary: row.r.summary.clone(),
+                handback: false,
+            });
+        } else if let Some(from) = row.peer_from.as_ref().filter(|_| kind == "prompt") {
+            let key = (Some(from.clone()), row.run.clone());
+            match in_flight.get_mut(&key).filter(|n| **n > 0) {
+                Some(n) => *n -= 1,
+                None => messages.push(AgentMessage {
+                    id: row.r.id.clone(),
+                    ts: row.r.ts,
+                    from: Some(from.clone()),
+                    to: row.run.clone(),
+                    summary: row.r.summary.clone(),
+                    handback: row.peer_handback,
+                }),
+            }
+        }
 
         // Activity inside a subagent run is tallied on the run; its prompt does not open a turn.
         let ri = row.run.as_ref().map(|id| {
@@ -252,7 +321,10 @@ fn build(rows: Vec<Row>) -> SessionSummary {
             }
         }
 
-        if (kind == "prompt" && ri.is_none()) || turns.is_empty() {
+        // A message from another agent (e.g. a subagent's report) is not the user asking: it does not
+        // open a turn; it is listed in `messages`.
+        let peer = row.peer_from.is_some();
+        if (kind == "prompt" && ri.is_none() && !peer) || turns.is_empty() {
             turns.push(Turn {
                 start: row.r.ts,
                 ..Default::default()
@@ -280,7 +352,7 @@ fn build(rows: Vec<Row>) -> SessionSummary {
         }
 
         match kind {
-            "prompt" | "assistant_message" if ri.is_some() => {}
+            "prompt" | "assistant_message" if ri.is_some() || peer => {}
             "prompt" => {
                 turn.prompt = Some(row.r.clone());
                 out.last_prompt = Some(row.r);
@@ -384,6 +456,15 @@ fn build(rows: Vec<Row>) -> SessionSummary {
             }
         }
     }
+    for run in &mut runs {
+        run.parent = run
+            .launch
+            .as_ref()
+            .and_then(|l| launch_owner.get(l).cloned().flatten())
+            .filter(|p| *p != run.id);
+    }
+    let skip = messages.len().saturating_sub(MAX_MESSAGES);
+    out.messages = messages.into_iter().skip(skip).collect();
     for (run, t) in runs.iter_mut().zip(run_tools) {
         run.tool_usage = sorted_counts(t);
     }
@@ -682,6 +763,132 @@ mod tests {
             })
             .unwrap();
         assert_eq!(only.len(), 4);
+    }
+
+    #[test]
+    fn nested_runs_and_agent_messages() {
+        let mut st = Store::open_in_memory().unwrap();
+        let in_run = |run: &str, launch: &str, extra: serde_json::Value| {
+            let mut p =
+                json!({"subagent": "worker", "subagent_run": run, "subagent_launch": launch});
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            p
+        };
+        let b = Batch {
+            sessions: vec![SessionPatch::new("s1", "test")],
+            events: vec![
+                ev("p1", 1, EventKind::Prompt, "split the work", json!({})),
+                ev(
+                    "la",
+                    2,
+                    EventKind::SubagentStart,
+                    "worker: part A",
+                    json!({}),
+                ),
+                ev(
+                    "a1",
+                    3,
+                    EventKind::Prompt,
+                    "part A",
+                    in_run("A", "la", json!({})),
+                ),
+                // Run A launches run B: B's parent is A, not the main agent.
+                ev(
+                    "lb",
+                    4,
+                    EventKind::SubagentStart,
+                    "worker: part B",
+                    in_run("A", "la", json!({})),
+                ),
+                ev(
+                    "b1",
+                    5,
+                    EventKind::Prompt,
+                    "part B",
+                    in_run("B", "lb", json!({})),
+                ),
+                // The main agent writes to A.
+                ev(
+                    "m1",
+                    6,
+                    EventKind::ToolCall,
+                    "Message to A: hurry",
+                    json!({"tool": "SendMessage", "recipient": "A"}),
+                ),
+                // B writes to A and A receives it: listed once, as the send.
+                ev(
+                    "m2",
+                    7,
+                    EventKind::ToolCall,
+                    "Message to A: found it",
+                    in_run("B", "lb", json!({"tool": "SendMessage", "recipient": "A"})),
+                ),
+                ev(
+                    "a2",
+                    8,
+                    EventKind::Prompt,
+                    "found it",
+                    in_run("A", "la", json!({"peer_from": "B"})),
+                ),
+                // B messages a teammate by name.
+                ev(
+                    "m3",
+                    9,
+                    EventKind::ToolCall,
+                    "Message to reviewer: done",
+                    in_run(
+                        "B",
+                        "lb",
+                        json!({"tool": "SendMessage", "recipient": "reviewer"}),
+                    ),
+                ),
+                // A's report arrives at the main agent as a peer message.
+                ev(
+                    "h1",
+                    10,
+                    EventKind::Prompt,
+                    "A is done",
+                    json!({"peer_from": "A", "peer_handback": true}),
+                ),
+            ],
+        };
+        st.ingest(b, 0).unwrap();
+        let s = st.session_summary("s1").unwrap();
+        let parent = |id: &str| {
+            s.subagent_runs
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .parent
+                .clone()
+        };
+        assert_eq!(s.turn_count, 1, "a report from a run does not open a turn");
+        assert_eq!(s.last_prompt.as_ref().unwrap().id, "p1");
+        assert_eq!(parent("A"), None, "launched by the main agent");
+        assert_eq!(parent("B").as_deref(), Some("A"));
+        let m: Vec<_> = s
+            .messages
+            .iter()
+            .map(|m| {
+                (
+                    m.id.as_str(),
+                    m.from.as_deref(),
+                    m.to.as_deref(),
+                    m.handback,
+                )
+            })
+            .collect();
+        assert_eq!(
+            m,
+            [
+                ("m1", None, Some("A"), false),
+                ("m2", Some("B"), Some("A"), false),
+                ("m3", Some("B"), Some("reviewer"), false),
+                ("h1", Some("A"), None, true),
+            ]
+        );
     }
 
     #[test]
