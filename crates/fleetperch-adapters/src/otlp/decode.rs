@@ -4,8 +4,9 @@
 //! protobuf JSON mapping allows both), 64-bit integers as strings or numbers, trace and span
 //! ids as hex strings, enums as numbers or names. Anything malformed is skipped, never fatal.
 
-use super::{OtelRecord, Signal};
+use super::{Budget, OtelRecord, Signal, TooLarge};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 /// Field by its camelCase or snake_case name.
 fn field<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
@@ -82,11 +83,14 @@ pub fn attributes(kvs: &[Value]) -> Map<String, Value> {
     out
 }
 
-fn resource_attrs(group: &Value) -> Map<String, Value> {
-    group
+/// A resource's attributes, decoded once and shared by its records.
+fn resource_attrs(group: &Value, budget: &mut Budget) -> Result<Arc<Map<String, Value>>, TooLarge> {
+    let attrs = group
         .get("resource")
         .map(|r| attributes(list(r, "attributes", "attributes")))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    budget.resource(&attrs)?;
+    Ok(Arc::new(attrs))
 }
 
 fn hex_id(v: Option<&Value>) -> String {
@@ -96,11 +100,12 @@ fn hex_id(v: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-/// `ExportLogsServiceRequest` in JSON.
-pub fn logs(req: &Value) -> Vec<OtelRecord> {
+/// `ExportLogsServiceRequest` in JSON. `Err` when it decodes to more than the [`Budget`] allows.
+pub fn logs(req: &Value) -> Result<Vec<OtelRecord>, TooLarge> {
+    let mut budget = Budget::default();
     let mut out = Vec::new();
     for rl in list(req, "resourceLogs", "resource_logs") {
-        let resource = resource_attrs(rl);
+        let resource = resource_attrs(rl, &mut budget)?;
         for sl in list(rl, "scopeLogs", "scope_logs") {
             let scope = scope_name(sl);
             for lr in list(sl, "logRecords", "log_records") {
@@ -108,7 +113,7 @@ pub fn logs(req: &Value) -> Vec<OtelRecord> {
                 if ts == 0 {
                     ts = nanos_to_ms(field(lr, "observedTimeUnixNano", "observed_time_unix_nano"));
                 }
-                out.push(OtelRecord {
+                let rec = OtelRecord {
                     signal: Signal::Log,
                     event_name: field(lr, "eventName", "event_name")
                         .and_then(Value::as_str)
@@ -123,18 +128,21 @@ pub fn logs(req: &Value) -> Vec<OtelRecord> {
                     trace_id: hex_id(field(lr, "traceId", "trace_id")),
                     span_id: hex_id(field(lr, "spanId", "span_id")),
                     status_error: None,
-                });
+                };
+                budget.record(&rec)?;
+                out.push(rec);
             }
         }
     }
-    out
+    Ok(out)
 }
 
-/// `ExportTraceServiceRequest` in JSON.
-pub fn traces(req: &Value) -> Vec<OtelRecord> {
+/// `ExportTraceServiceRequest` in JSON. `Err` when it decodes to more than the [`Budget`] allows.
+pub fn traces(req: &Value) -> Result<Vec<OtelRecord>, TooLarge> {
+    let mut budget = Budget::default();
     let mut out = Vec::new();
     for rs in list(req, "resourceSpans", "resource_spans") {
-        let resource = resource_attrs(rs);
+        let resource = resource_attrs(rs, &mut budget)?;
         for ss in list(rs, "scopeSpans", "scope_spans") {
             let scope = scope_name(ss);
             for sp in list(ss, "spans", "spans") {
@@ -150,7 +158,7 @@ pub fn traces(req: &Value) -> Vec<OtelRecord> {
                         .to_owned()
                 });
                 let end = nanos_to_ms(field(sp, "endTimeUnixNano", "end_time_unix_nano"));
-                out.push(OtelRecord {
+                let rec = OtelRecord {
                     signal: Signal::Span,
                     event_name: sp
                         .get("name")
@@ -166,11 +174,13 @@ pub fn traces(req: &Value) -> Vec<OtelRecord> {
                     trace_id: hex_id(field(sp, "traceId", "trace_id")),
                     span_id: hex_id(field(sp, "spanId", "span_id")),
                     status_error,
-                });
+                };
+                budget.record(&rec)?;
+                out.push(rec);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Number of data points in an `ExportMetricsServiceRequest` (metrics are accepted, not stored).
@@ -196,13 +206,14 @@ pub fn metric_points(req: &Value) -> usize {
     n
 }
 
-fn scope_name(group: &Value) -> String {
-    group
-        .get("scope")
-        .and_then(|s| s.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+fn scope_name(group: &Value) -> Arc<str> {
+    Arc::from(
+        group
+            .get("scope")
+            .and_then(|s| s.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]
@@ -236,7 +247,7 @@ mod tests {
               ] }] },
             42
         ] });
-        let recs = logs(&req);
+        let recs = logs(&req).unwrap();
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[0].ts, 1_700_000_000_123);
         assert_eq!(recs[0].event_name, "x.y");
@@ -244,5 +255,29 @@ mod tests {
         assert_eq!(recs[0].trace_id, "abcdef");
         assert_eq!(recs[0].span_id, "");
         assert_eq!(recs[1].ts, 0, "garbage record decodes to an empty one");
+    }
+
+    #[test]
+    fn resources_are_shared_and_requests_are_bounded() {
+        let big = "r".repeat(100_000);
+        let records: Vec<Value> = (0..100).map(|_| json!({ "eventName": "x" })).collect();
+        let req = json!({ "resourceLogs": [{
+            "resource": { "attributes": [{ "key": "k", "value": { "stringValue": big } }] },
+            "scopeLogs": [{ "logRecords": records }]
+        }] });
+        let recs = logs(&req).unwrap();
+        assert_eq!(recs.len(), 100);
+        assert!(Arc::ptr_eq(&recs[0].resource, &recs[99].resource));
+
+        let many: Vec<Value> = (0..=super::super::MAX_RECORDS).map(|_| json!({})).collect();
+        let req = json!({ "resourceLogs": [{ "scopeLogs": [{ "logRecords": many }] }] });
+        assert_eq!(logs(&req).unwrap_err(), TooLarge);
+
+        let huge = "a".repeat(super::super::MAX_DECODED_BYTES / 4);
+        let spans: Vec<Value> = (0..5)
+            .map(|_| json!({ "name": "s", "attributes": [{ "key": "k", "value": { "stringValue": huge } }] }))
+            .collect();
+        let req = json!({ "resourceSpans": [{ "scopeSpans": [{ "spans": spans }] }] });
+        assert_eq!(traces(&req).unwrap_err(), TooLarge);
     }
 }

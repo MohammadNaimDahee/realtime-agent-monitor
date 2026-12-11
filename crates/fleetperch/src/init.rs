@@ -4,6 +4,7 @@
 pub mod copilot;
 pub mod cursor;
 mod gemini;
+mod quote;
 
 use crate::paths;
 use anyhow::{Context, Result};
@@ -113,8 +114,8 @@ pub fn hooks_state() -> HooksState {
     let Ok(exe) = hook_exe() else {
         return HooksState::Current;
     };
-    let command = format!("\"{}\" hook claude-code", exe.display());
-    if add_claude_hooks(settings.clone(), &command) == settings {
+    let command = claude_command(&exe);
+    if add_claude_hooks(settings.clone(), &command).ok().as_ref() == Some(&settings) {
         HooksState::Current
     } else {
         HooksState::Outdated
@@ -149,9 +150,18 @@ fn note_dev_build() {
 }
 
 fn hook_command() -> Result<String> {
-    Ok(format!("\"{}\" hook claude-code", hook_exe()?.display()))
+    Ok(claude_command(&hook_exe()?))
 }
 
+/// Claude Code runs hook commands through a shell: the path is quoted for it. Earlier versions
+/// wrote `"<path>" hook claude-code`; [`is_ours`] still recognizes those, so `init` replaces
+/// them, `init --check` and `doctor` report them as outdated, and `uninstall` removes them.
+fn claude_command(exe: &Path) -> String {
+    quote::shell_command(exe, "hook claude-code", cfg!(windows))
+}
+
+/// Whether a hooks entry (Claude Code's or Gemini CLI's format) runs FleetPerch, in any quoting
+/// this or an earlier version wrote.
 fn is_ours(entry: &Value) -> bool {
     entry
         .get("hooks")
@@ -167,36 +177,65 @@ fn is_ours(entry: &Value) -> bool {
         })
 }
 
+/// Settings in a shape the agent doesn't document are refused, never "repaired": the root and
+/// `hooks` must be objects and each event list we add to must be an array. Replacing them would
+/// silently drop the user's own configuration.
+fn check_hooks_shape<'a>(
+    settings: &Value,
+    events: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    let Some(root) = settings.as_object() else {
+        anyhow::bail!("it is not a JSON object");
+    };
+    let Some(hooks) = root.get("hooks") else {
+        return Ok(());
+    };
+    let Some(hooks) = hooks.as_object() else {
+        anyhow::bail!("its \"hooks\" is not an object");
+    };
+    for ev in events {
+        if hooks.get(ev).is_some_and(|v| !v.is_array()) {
+            anyhow::bail!("its \"hooks\".\"{ev}\" is not a list");
+        }
+    }
+    Ok(())
+}
+
+/// Add `entry` to the `event` list of an already shape-checked `hooks` object, replacing any
+/// previous entry of ours.
+fn put_hook(hooks: &mut Map<String, Value>, event: &str, entry: Value) {
+    let list = hooks.entry(event).or_insert_with(|| json!([]));
+    if let Some(arr) = list.as_array_mut() {
+        arr.retain(|e| !is_ours(e));
+        arr.push(entry);
+    }
+}
+
 /// Pure transformation (tested): add our hook entries, replacing any previous ones of ours.
-pub fn add_claude_hooks(mut settings: Value, command: &str) -> Value {
-    if !settings.is_object() {
-        settings = json!({});
-    }
-    let root = settings.as_object_mut().expect("object");
+/// `Err` (and nothing to write) when the settings are not in the documented shape.
+pub fn add_claude_hooks(mut settings: Value, command: &str) -> Result<Value> {
+    let events = CLAUDE_EVENTS
+        .iter()
+        .copied()
+        .chain(PROMPT_HOOKS.iter().map(|(ev, _)| *ev));
+    check_hooks_shape(&settings, events)?;
+    let Some(root) = settings.as_object_mut() else {
+        return Ok(settings);
+    };
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
-    if !hooks.is_object() {
-        *hooks = json!({});
-    }
-    let hooks = hooks.as_object_mut().expect("object");
-    for ev in CLAUDE_EVENTS {
-        let list = hooks.entry(*ev).or_insert_with(|| json!([]));
-        if !list.is_array() {
-            *list = json!([]);
+    if let Some(hooks) = hooks.as_object_mut() {
+        for ev in CLAUDE_EVENTS {
+            put_hook(
+                hooks,
+                ev,
+                json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }),
+            );
         }
-        let arr = list.as_array_mut().expect("array");
-        arr.retain(|e| !is_ours(e));
-        arr.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }));
-    }
-    for (ev, matcher) in PROMPT_HOOKS {
-        let list = hooks.entry(*ev).or_insert_with(|| json!([]));
-        if !list.is_array() {
-            *list = json!([]);
+        for (ev, matcher) in PROMPT_HOOKS {
+            put_hook(hooks, ev, prompt_entry(command, matcher));
         }
-        let arr = list.as_array_mut().expect("array");
-        arr.retain(|e| !is_ours(e));
-        arr.push(prompt_entry(command, matcher));
     }
-    settings
+    Ok(settings)
 }
 
 /// Pure transformation (tested): remove our hook entries and any containers left empty by that.
@@ -234,6 +273,9 @@ fn read_json(path: &Path) -> Result<Value> {
     }
 }
 
+/// Back up `path` (when it exists), then replace it with `value` atomically, keeping its
+/// permissions and writing through a symlink to its target (see [`crate::fsutil`]). Backups
+/// are readable only by the user: settings files can hold API keys.
 fn write_atomic(path: &Path, value: &Value) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -253,16 +295,15 @@ fn write_atomic(path: &Path, value: &Value) -> Result<()> {
             })
             .find(|p| !p.exists())
             .context("no free backup file name")?;
-        std::fs::copy(path, &backup)
+        let original =
+            std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        crate::fsutil::write_private_new(&backup, &original)
             .with_context(|| format!("backing up to {}", backup.display()))?;
         println!("Backup: {}", backup.display());
     }
-    let tmp = path.with_extension("json.tmp");
     let mut text = serde_json::to_string_pretty(value)?;
     text.push('\n');
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::fsutil::write_atomic(path, text.as_bytes())
 }
 
 fn chrono_stamp() -> String {
@@ -313,7 +354,12 @@ fn install_claude(yes: bool) -> Result<()> {
     };
     let command = hook_command()?;
     let before = read_json(&path)?;
-    let after = add_claude_hooks(before.clone(), &command);
+    let after = add_claude_hooks(before.clone(), &command).with_context(|| {
+        format!(
+            "{} is not in the shape Claude Code documents, so it was left unchanged",
+            path.display()
+        )
+    })?;
     if before == after {
         println!("Claude Code hooks are already installed.");
         return Ok(());
@@ -399,8 +445,8 @@ fn check_claude() -> Result<()> {
     if !ours {
         return Ok(());
     }
-    let command = format!("\"{}\" hook claude-code", hook_exe()?.display());
-    if add_claude_hooks(before.clone(), &command) != before {
+    let command = hook_command()?;
+    if add_claude_hooks(before.clone(), &command).ok().as_ref() != Some(&before) {
         println!(
             "This version changes {}'s Claude Code hooks. Run `{} init` to review and apply the change.",
             brand::NAME,
@@ -457,8 +503,8 @@ mod tests {
             "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] }
         });
         let cmd = "\"/usr/local/bin/fleetperch\" hook claude-code";
-        let once = add_claude_hooks(user.clone(), cmd);
-        let twice = add_claude_hooks(once.clone(), cmd);
+        let once = add_claude_hooks(user.clone(), cmd).unwrap();
+        let twice = add_claude_hooks(once.clone(), cmd).unwrap();
         assert_eq!(once, twice);
         assert_eq!(once["model"], "opus");
         let stop = once["hooks"]["Stop"].as_array().unwrap();
@@ -484,15 +530,59 @@ mod tests {
             "model": "opus",
             "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] }
         });
-        let added = add_claude_hooks(user.clone(), "\"/x/fleetperch\" hook claude-code");
+        let added = add_claude_hooks(user.clone(), "\"/x/fleetperch\" hook claude-code").unwrap();
         assert_eq!(remove_claude_hooks(added), user);
         let bare = json!({ "model": "opus" });
         assert_eq!(
-            remove_claude_hooks(add_claude_hooks(
-                bare.clone(),
-                "fleetperch hook claude-code"
-            )),
+            remove_claude_hooks(
+                add_claude_hooks(bare.clone(), "fleetperch hook claude-code").unwrap()
+            ),
             bare
         );
+    }
+
+    #[test]
+    fn hooks_in_an_unexpected_shape_are_refused_not_replaced() {
+        let cmd = "'/x/fleetperch' hook claude-code";
+        for bad in [
+            json!([1, 2]),
+            json!({ "hooks": "off" }),
+            json!({ "hooks": { "Stop": { "command": "say done" } } }),
+            json!({ "hooks": { "PreToolUse": "x" } }),
+        ] {
+            let err = add_claude_hooks(bad.clone(), cmd).unwrap_err().to_string();
+            assert!(err.contains("not"), "{err}");
+        }
+        // Events we don't touch may hold anything.
+        let other = json!({ "hooks": { "SomethingElse": 3 } });
+        assert!(add_claude_hooks(other, cmd).is_ok());
+    }
+
+    #[test]
+    fn hook_paths_are_shell_quoted() {
+        let cmd = claude_command(Path::new("/Users/o'neil/$x/fleetperch"));
+        if cfg!(windows) {
+            assert!(cmd.starts_with('"'));
+        } else {
+            assert_eq!(cmd, r"'/Users/o'\''neil/$x/fleetperch' hook claude-code");
+        }
+    }
+
+    #[test]
+    fn old_quoting_is_still_ours_outdated_and_removable() {
+        let user = json!({ "model": "opus" });
+        let old = add_claude_hooks(user.clone(), "\"/opt/fleetperch\" hook claude-code").unwrap();
+        let new_cmd = "'/opt/fleetperch' hook claude-code";
+        // Recognized as ours: init replaces the old entries instead of adding a second set.
+        let updated = add_claude_hooks(old.clone(), new_cmd).unwrap();
+        assert_ne!(updated, old, "reported as outdated");
+        assert_eq!(updated["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(updated["hooks"]["Stop"][0]["hooks"][0]["command"], new_cmd);
+        assert_eq!(
+            remove_claude_hooks(old),
+            user,
+            "uninstall removes the old format"
+        );
+        assert_eq!(remove_claude_hooks(updated), user);
     }
 }

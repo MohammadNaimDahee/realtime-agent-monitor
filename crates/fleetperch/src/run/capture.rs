@@ -289,6 +289,15 @@ impl LineCapture {
     }
 }
 
+/// Combine two echo samples (before and after the keys were written). Hidden if either says so;
+/// `None` (don't record) only when neither could be read.
+pub fn hidden_either(before: Option<bool>, after: Option<bool>) -> Option<bool> {
+    match (before, after) {
+        (None, None) => None,
+        (b, a) => Some(b == Some(true) || a == Some(true)),
+    }
+}
+
 /// First non-blank line, shortened for a one-line summary.
 pub fn first_line(text: &str, max: usize) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -418,5 +427,16 @@ mod tests {
     fn first_line_skips_blank_lines() {
         assert_eq!(first_line("\n  \n hello\nworld", 80), "hello");
         assert_eq!(first_line("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn hidden_if_either_echo_sample_says_so() {
+        assert_eq!(hidden_either(None, None), None);
+        assert_eq!(hidden_either(Some(false), Some(false)), Some(false));
+        // Echo turned off right after the keys arrived (or just before).
+        assert_eq!(hidden_either(Some(false), Some(true)), Some(true));
+        assert_eq!(hidden_either(Some(true), Some(false)), Some(true));
+        assert_eq!(hidden_either(None, Some(true)), Some(true));
+        assert_eq!(hidden_either(Some(false), None), Some(false));
     }
 }

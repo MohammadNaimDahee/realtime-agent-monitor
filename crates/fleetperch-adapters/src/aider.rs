@@ -16,7 +16,8 @@
 //!
 //! Only the header carries a time. Events of older runs in the file are dated at their run's
 //! start; events of the latest run at the file's modification time (when tailing live, that is
-//! the moment Aider wrote them).
+//! the moment Aider wrote them). When a file is first read, runs that started before the import
+//! window are skipped (the history file of a long-used repository holds months of runs).
 //!
 //! The file lives in each repository, not under one root, so the daemon looks for it in known
 //! project folders (see [`crate::Adapter::project_log_names`]). Aider has no hooks and does
@@ -87,6 +88,10 @@ impl Adapter for Aider {
         out.finish()
     }
 
+    fn initial_context(&self, since: Option<i64>) -> Value {
+        json!({ "since": since })
+    }
+
     /// Installed when `aider` is on the PATH or Aider's home folder exists.
     fn detect(&self) -> bool {
         let home = dirs::home_dir();
@@ -129,6 +134,18 @@ struct Block {
 }
 
 impl Block {
+    /// As JSON, moving the lines instead of copying them (`serde_json::to_value` would copy
+    /// every string): the open block is stored after every line.
+    fn into_value(self) -> Value {
+        json!({
+            "kind": self.kind,
+            "start": self.start,
+            "lines": Value::Array(self.lines.into_iter().map(Value::String).collect()),
+            "bytes": self.bytes,
+            "fence": self.fence,
+        })
+    }
+
     fn new(kind: BlockKind, start: u64) -> Self {
         Self {
             kind,
@@ -151,8 +168,10 @@ impl Block {
     }
 }
 
-/// Per-file parser state, persisted by the tailer between reads (as JSON).
+/// Per-file parser state, persisted by the tailer between reads (as JSON). Missing fields take
+/// their defaults (the initial context only carries `since`).
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct State {
     /// Lines seen so far (line numbers make the event ids).
     line: u64,
@@ -181,6 +200,10 @@ struct State {
     /// SEARCH/REPLACE edits of the last reply, by path, for "Applied edit to <path>".
     #[serde(default)]
     edits: BTreeMap<String, Vec<(String, String)>>,
+    /// Start of the import window when the file was first read: older runs are skipped
+    /// (except the latest one, which may still be going).
+    #[serde(default)]
+    since: Option<i64>,
 }
 
 /// What one call produces: events plus session metadata changes for the current session.
@@ -381,8 +404,13 @@ impl State {
         st
     }
 
-    fn store(self, ctx: &mut Value) {
-        *ctx = serde_json::to_value(self).unwrap_or(Value::Null);
+    fn store(mut self, ctx: &mut Value) {
+        let block = self.block.take();
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let (Some(b), Some(o)) = (block, v.as_object_mut()) {
+            o.insert("block".into(), b.into_value());
+        }
+        *ctx = v;
     }
 
     /// Time for the next event: monotonic within a run, never before its start.
@@ -539,6 +567,13 @@ impl State {
                 json!({}),
                 out,
             );
+        }
+        if self.since.is_some_and(|s| ts < s) && ts < self.latest_header {
+            // Before the import window: nothing of this run is recorded (lines are still
+            // counted, so later ids don't change).
+            self.sid = None;
+            self.block = None;
+            return;
         }
         let file = self.file.clone().unwrap_or_default();
         self.sid = Some(format!("aider-{file}-{stamp}"));
@@ -859,6 +894,67 @@ mod tests {
         assert_eq!(stamp, "20261210093000");
         assert!(ts > 1_700_000_000_000);
         assert!(header_ts("# aider chat started at soon").is_none());
+    }
+
+    #[test]
+    fn stored_block_round_trips() {
+        let mut b = Block::new(BlockKind::Assistant, 7);
+        b.push("```rust");
+        b.push("let x = 1;");
+        let st = State {
+            block: Some(b),
+            line: 9,
+            ..State::default()
+        };
+        let mut ctx = Value::Null;
+        st.store(&mut ctx);
+        let back: State = serde_json::from_value(ctx).unwrap();
+        let b = back.block.unwrap();
+        assert_eq!(b.kind, BlockKind::Assistant);
+        assert_eq!((b.start, b.fence, b.lines.len()), (7, true, 2));
+        assert_eq!(b.bytes, "```rust".len() + "let x = 1;".len() + 2);
+        assert_eq!(back.line, 9);
+    }
+
+    #[test]
+    fn runs_before_the_import_window_are_skipped_on_first_read() {
+        let dir = std::env::temp_dir().join(format!("fp-aider-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(HISTORY_FILE);
+        let text = "# aider chat started at 2020-01-01 10:00:00\n\n#### old prompt  \n\nold reply\n\n# aider chat started at 2026-12-10 09:30:00\n\n#### new prompt  \n\nnew reply\n";
+        std::fs::write(&path, text).unwrap();
+        let since = header_ts("# aider chat started at 2026-01-01 00:00:00")
+            .unwrap()
+            .0;
+        let a = Aider;
+        let mut ctx = a.initial_context(Some(since));
+        let mut events = Vec::new();
+        for l in text.lines() {
+            events.extend(a.parse_line(&path, l, &mut ctx).events);
+        }
+        events.extend(a.end_of_read(&path, &mut ctx).events);
+        let ids: Vec<_> = events
+            .iter()
+            .map(|e| (e.session_id.clone(), e.summary.clone()))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .all(|e| e.session_id.ends_with("20261210093000")),
+            "{ids:?}"
+        );
+        assert!(events.iter().any(|e| e.summary == "new prompt"));
+        assert!(!events.iter().any(|e| e.summary.contains("old")));
+        // Without a window, both runs are read.
+        let mut ctx = a.initial_context(None);
+        let mut sessions = std::collections::BTreeSet::new();
+        for l in text.lines() {
+            for e in a.parse_line(&path, l, &mut ctx).events {
+                sessions.insert(e.session_id);
+            }
+        }
+        assert_eq!(sessions.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

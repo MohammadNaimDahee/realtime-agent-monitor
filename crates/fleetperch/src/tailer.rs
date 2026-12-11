@@ -4,7 +4,6 @@
 use fleetperch_adapters::Adapter;
 use fleetperch_core::store::{IngestOutcome, Store};
 use fleetperch_core::{now_ms, Batch};
-use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -67,15 +66,20 @@ pub fn owner<'a>(adapters: &'a [Box<dyn Adapter>], path: &Path) -> Option<&'a dy
 }
 
 /// Read new complete lines of `path` and ingest them. Returns everything that changed.
+/// `since` (epoch ms) is the start of the import window, for adapters that skip old sessions
+/// inside a file they read for the first time (see [`Adapter::initial_context`]).
 pub fn process_file(
     store: &Mutex<Store>,
     adapter: &dyn Adapter,
     path: &Path,
+    since: Option<i64>,
 ) -> anyhow::Result<IngestOutcome> {
     let key = path.to_string_lossy().into_owned();
     let mut total = IngestOutcome::default();
     loop {
-        let (mut offset, mut ctx) = lock(store).tail_state(&key)?.unwrap_or((0, Value::Null));
+        let (mut offset, mut ctx) = lock(store)
+            .tail_state(&key)?
+            .unwrap_or_else(|| (0, adapter.initial_context(since)));
         let mut f = match File::open(path) {
             Ok(f) => f,
             Err(_) => return Ok(total), // deleted/rotated meanwhile
@@ -84,7 +88,7 @@ pub fn process_file(
         if len < offset {
             // Truncated or replaced: start over (IDs are deterministic, so no duplicates).
             offset = 0;
-            ctx = Value::Null;
+            ctx = adapter.initial_context(since);
         }
         if len == offset {
             return Ok(total);
@@ -186,7 +190,7 @@ mod tests {
         for piece in bytes.chunks(chunk) {
             out.write_all(piece).unwrap();
             out.flush().unwrap();
-            let got = process_file(&store, &adapter, &file).unwrap();
+            let got = process_file(&store, &adapter, &file, None).unwrap();
             ids.extend(got.events.into_iter().map(|e| e.id));
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -223,7 +227,7 @@ mod tests {
         for piece in bytes.chunks(chunk) {
             out.write_all(piece).unwrap();
             out.flush().unwrap();
-            let got = process_file(&store, &Aider, &file).unwrap();
+            let got = process_file(&store, &Aider, &file, None).unwrap();
             ids.extend(
                 got.events
                     .into_iter()

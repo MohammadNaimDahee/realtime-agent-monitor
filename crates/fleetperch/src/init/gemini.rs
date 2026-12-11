@@ -3,8 +3,11 @@
 //! consent, backup and atomic write as Claude Code's hooks; skipped when Gemini CLI is absent.
 //! Without them, Gemini CLI sessions still show up from its chat recordings.
 
-use super::{confirm, hook_exe, is_ours, read_json, remove_claude_hooks, write_atomic};
-use anyhow::Result;
+use super::{
+    check_hooks_shape, confirm, hook_exe, is_ours, put_hook, read_json, remove_claude_hooks,
+    write_atomic,
+};
+use anyhow::{Context, Result};
 use fleetperch_core::brand;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -31,11 +34,12 @@ fn settings_path() -> Option<PathBuf> {
     dir.exists().then(|| dir.join("settings.json"))
 }
 
+/// Gemini CLI runs hook commands through the platform shell: the path is quoted for it.
 fn command() -> Result<String> {
-    Ok(format!(
-        "\"{}\" hook {}",
-        hook_exe()?.display(),
-        fleetperch_adapters::gemini::ID
+    Ok(super::quote::shell_command(
+        &hook_exe()?,
+        &format!("hook {}", fleetperch_adapters::gemini::ID),
+        cfg!(windows),
     ))
 }
 
@@ -48,31 +52,20 @@ fn entry(command: &str) -> Value {
     }] })
 }
 
-/// Pure (tested): add our entries, replacing earlier ones of ours; the user's stay.
-pub fn add_hooks(mut settings: Value, command: &str) -> Value {
-    if !settings.is_object() {
-        settings = json!({});
-    }
+/// Pure (tested): add our entries, replacing earlier ones of ours; the user's stay. `Err` (and
+/// nothing to write) when the settings are not in the documented shape.
+pub fn add_hooks(mut settings: Value, command: &str) -> Result<Value> {
+    check_hooks_shape(&settings, EVENTS.iter().copied())?;
     let Some(root) = settings.as_object_mut() else {
-        return settings;
+        return Ok(settings);
     };
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
-    if !hooks.is_object() {
-        *hooks = json!({});
-    }
     if let Some(hooks) = hooks.as_object_mut() {
         for ev in EVENTS {
-            let list = hooks.entry(*ev).or_insert_with(|| json!([]));
-            if !list.is_array() {
-                *list = json!([]);
-            }
-            if let Some(arr) = list.as_array_mut() {
-                arr.retain(|e| !is_ours(e));
-                arr.push(entry(command));
-            }
+            put_hook(hooks, ev, entry(command));
         }
     }
-    settings
+    Ok(settings)
 }
 
 fn has_ours(settings: &Value) -> bool {
@@ -93,7 +86,12 @@ pub fn install(yes: bool) -> Result<()> {
     };
     let command = command()?;
     let before = read_json(&path)?;
-    let after = add_hooks(before.clone(), &command);
+    let after = add_hooks(before.clone(), &command).with_context(|| {
+        format!(
+            "{} is not in the shape Gemini CLI documents, so it was left unchanged",
+            path.display()
+        )
+    })?;
     println!();
     if before == after {
         println!("Gemini CLI hooks are already installed.");
@@ -129,7 +127,7 @@ pub fn check() -> Result<()> {
     if !has_ours(&before) {
         return Ok(());
     }
-    if add_hooks(before.clone(), &command()?) != before {
+    if add_hooks(before.clone(), &command()?).ok().as_ref() != Some(&before) {
         println!(
             "This version changes {}'s Gemini CLI hooks. Run `{} init` to review and apply the change.",
             brand::NAME,
@@ -180,8 +178,8 @@ mod tests {
             }
         });
         let cmd = "\"/opt/bin/fleetperch\" hook gemini";
-        let once = add_hooks(user.clone(), cmd);
-        assert_eq!(add_hooks(once.clone(), cmd), once, "idempotent");
+        let once = add_hooks(user.clone(), cmd).unwrap();
+        assert_eq!(add_hooks(once.clone(), cmd).unwrap(), once, "idempotent");
         let after = once["hooks"]["AfterAgent"].as_array().unwrap();
         assert_eq!(after.len(), 2, "user's own AfterAgent hook kept");
         assert_eq!(after[0]["hooks"][0]["command"], "notify-me");
@@ -192,5 +190,18 @@ mod tests {
         // A user command that merely mentions "gemini" is not ours.
         let other = json!({ "hooks": { "AfterAgent": [{ "hooks": [{ "type": "command", "command": "log hook gemini" }] }] } });
         assert_eq!(remove_claude_hooks(other.clone()), other);
+    }
+
+    #[test]
+    fn unexpected_shapes_are_refused() {
+        let cmd = "'/opt/bin/fleetperch' hook gemini";
+        assert!(add_hooks(json!({ "hooks": [] }), cmd).is_err());
+        assert!(add_hooks(json!({ "hooks": { "AfterAgent": {} } }), cmd).is_err());
+        assert!(add_hooks(json!("x"), cmd).is_err());
+        // The old quoting is still ours: replaced, not duplicated, and removable.
+        let old = add_hooks(json!({}), "\"/opt/bin/fleetperch\" hook gemini").unwrap();
+        let new = add_hooks(old.clone(), cmd).unwrap();
+        assert_eq!(new["hooks"]["AfterAgent"].as_array().unwrap().len(), 1);
+        assert_eq!(remove_claude_hooks(old), json!({}));
     }
 }

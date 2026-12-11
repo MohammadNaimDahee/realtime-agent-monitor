@@ -7,9 +7,9 @@
 //! Cursor treats a malformed reply from a permission hook (`beforeShellExecution`, `preToolUse`,
 //! …) as "deny", and FleetPerch must never get in the agent's way.
 
-use super::copilot::{ps_quote, sh_quote};
-use super::{confirm, hook_exe, read_json, write_atomic};
-use anyhow::Result;
+use super::quote::{ps_quote, sh_quote};
+use super::{check_hooks_shape, confirm, hook_exe, read_json, write_atomic};
+use anyhow::{Context, Result};
 use fleetperch_adapters::cursor::{cursor_home, HOOK_EVENTS, ID};
 use fleetperch_core::brand;
 use serde_json::{json, Value};
@@ -41,31 +41,24 @@ fn is_ours(entry: &Value) -> bool {
 }
 
 /// Pure (tested): add our entries, replacing previous ones of ours, keeping everything else.
-pub fn add_hooks(mut config: Value, command: &str) -> Value {
-    if !config.is_object() {
-        config = json!({});
-    }
+/// `Err` (and nothing to write) when the file is not in the documented shape.
+pub fn add_hooks(mut config: Value, command: &str) -> Result<Value> {
+    check_hooks_shape(&config, HOOK_EVENTS.iter().copied())?;
     let Some(root) = config.as_object_mut() else {
-        return config;
+        return Ok(config);
     };
     root.entry("version").or_insert_with(|| json!(1));
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
-    if !hooks.is_object() {
-        *hooks = json!({});
-    }
     if let Some(hooks) = hooks.as_object_mut() {
         for event in HOOK_EVENTS {
             let list = hooks.entry(*event).or_insert_with(|| json!([]));
-            if !list.is_array() {
-                *list = json!([]);
-            }
             if let Some(arr) = list.as_array_mut() {
                 arr.retain(|e| !is_ours(e));
                 arr.push(json!({ "command": command, "timeout": TIMEOUT_SECS }));
             }
         }
     }
-    config
+    Ok(config)
 }
 
 /// Pure (tested): remove our entries and any event lists left empty by that. `None` means
@@ -123,7 +116,12 @@ pub fn install(yes: bool) -> Result<()> {
     }
     let command = current_command()?;
     let before = read_json(&path)?;
-    let after = add_hooks(before.clone(), &command);
+    let after = add_hooks(before.clone(), &command).with_context(|| {
+        format!(
+            "{} is not in the shape Cursor documents, so it was left unchanged",
+            path.display()
+        )
+    })?;
     if before == after {
         println!("Cursor hooks are already installed.");
         return Ok(());
@@ -179,7 +177,7 @@ pub fn hooks_state() -> HooksState {
         return HooksState::NotInstalled;
     }
     match current_command() {
-        Ok(cmd) if add_hooks(v.clone(), &cmd) == v => HooksState::Current,
+        Ok(cmd) if add_hooks(v.clone(), &cmd).ok().as_ref() == Some(&v) => HooksState::Current,
         _ => HooksState::Outdated,
     }
 }
@@ -194,7 +192,7 @@ pub fn check() -> Result<()> {
     if !has_ours(&before) {
         return Ok(());
     }
-    if add_hooks(before.clone(), &current_command()?) != before {
+    if add_hooks(before.clone(), &current_command()?).ok().as_ref() != Some(&before) {
         println!(
             "This version changes {}'s Cursor hooks. Run `{} init` to review and apply the change.",
             brand::NAME,
@@ -265,8 +263,8 @@ mod tests {
                 "beforeShellExecution": [{ "command": "./hooks/guard.sh", "matcher": "rm" }]
             }
         });
-        let once = add_hooks(user.clone(), CMD);
-        assert_eq!(add_hooks(once.clone(), CMD), once, "idempotent");
+        let once = add_hooks(user.clone(), CMD).unwrap();
+        assert_eq!(add_hooks(once.clone(), CMD).unwrap(), once, "idempotent");
         let stop = once["hooks"]["stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2);
         assert_eq!(stop[0]["command"], "./hooks/audit.sh");
@@ -285,12 +283,23 @@ mod tests {
 
     #[test]
     fn a_file_we_created_is_removed_entirely() {
-        let added = add_hooks(json!({}), CMD);
+        let added = add_hooks(json!({}), CMD).unwrap();
         assert_eq!(added["version"], 1);
         assert!(has_ours(&added));
         assert_eq!(remove_hooks(added), None);
         // Updating the binary path replaces our entries instead of adding more.
-        let moved = add_hooks(add_hooks(json!({}), CMD), "'/new/fleetperch' hook cursor");
+        let moved = add_hooks(
+            add_hooks(json!({}), CMD).unwrap(),
+            "'/new/fleetperch' hook cursor",
+        )
+        .unwrap();
         assert_eq!(moved["hooks"]["stop"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unexpected_shapes_are_refused() {
+        assert!(add_hooks(json!({ "version": 1, "hooks": [] }), CMD).is_err());
+        assert!(add_hooks(json!({ "hooks": { "stop": { "command": "x" } } }), CMD).is_err());
+        assert!(add_hooks(json!([]), CMD).is_err());
     }
 }

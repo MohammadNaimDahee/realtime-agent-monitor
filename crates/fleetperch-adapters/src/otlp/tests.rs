@@ -9,6 +9,8 @@ fn fixture(name: &str) -> Value {
 }
 
 const TAILED: &[&str] = &["claude-code", "codex", "gemini"];
+/// Mapping as for an agent FleetPerch has no log reader for: everything is kept.
+const NOT_TAILED: &[&str] = &[];
 
 fn all_agents() -> OtlpPrefs {
     OtlpPrefs {
@@ -22,7 +24,7 @@ fn kinds(m: &Mapped) -> Vec<EventKind> {
 
 #[test]
 fn tailed_agents_are_off_by_default() {
-    let recs = decode::logs(&fixture("claude-code-logs.json"));
+    let recs = decode::logs(&fixture("claude-code-logs.json")).unwrap();
     let m = map(&recs, &OtlpPrefs::default(), TAILED, 0);
     assert!(m.batch.is_empty());
     assert_eq!(m.dropped_tailed, recs.len());
@@ -31,23 +33,22 @@ fn tailed_agents_are_off_by_default() {
         include_tailed: ["claude-code".to_owned()].into(),
     };
     assert!(!map(&recs, &prefs, TAILED, 0).batch.is_empty());
-    let codex = decode::logs(&fixture("codex-logs.json"));
+    let codex = decode::logs(&fixture("codex-logs.json")).unwrap();
     assert!(map(&codex, &prefs, TAILED, 0).batch.is_empty());
 }
 
 #[test]
 fn claude_code_logs() {
-    let recs = decode::logs(&fixture("claude-code-logs.json"));
-    let m = map(&recs, &all_agents(), TAILED, 0);
+    let recs = decode::logs(&fixture("claude-code-logs.json")).unwrap();
+    let m = map(&recs, &OtlpPrefs::default(), NOT_TAILED, 0);
     assert_eq!(
         kinds(&m),
         [EventKind::Prompt, EventKind::CommandExec, EventKind::Usage]
     );
     assert_eq!(m.ignored, 1, "tool_decision is not shown");
     let e = &m.batch.events;
-    assert!(e.iter().all(
-        |e| e.agent == "claude-code" && e.session_id == "aaaaaaaa-0000-4000-8000-000000000001"
-    ));
+    assert!(e.iter().all(|e| e.agent == "claude-code"
+        && e.session_id == "otel:claude-code:aaaaaaaa-0000-4000-8000-000000000001"));
     assert_eq!(e[0].summary, "Add a test for the parser");
     assert_eq!(e[0].ts, 1_765_360_800_000);
     assert_eq!(e[1].payload["command"], "cargo test -p parser");
@@ -68,8 +69,8 @@ fn claude_code_logs() {
 
 #[test]
 fn codex_logs() {
-    let recs = decode::logs(&fixture("codex-logs.json"));
-    let m = map(&recs, &all_agents(), TAILED, 0);
+    let recs = decode::logs(&fixture("codex-logs.json")).unwrap();
+    let m = map(&recs, &OtlpPrefs::default(), NOT_TAILED, 0);
     assert_eq!(
         kinds(&m),
         [
@@ -99,8 +100,8 @@ fn codex_logs() {
 
 #[test]
 fn gemini_cli_logs() {
-    let recs = decode::logs(&fixture("gemini-cli-logs.json"));
-    let m = map(&recs, &all_agents(), TAILED, 0);
+    let recs = decode::logs(&fixture("gemini-cli-logs.json")).unwrap();
+    let m = map(&recs, &OtlpPrefs::default(), NOT_TAILED, 0);
     assert_eq!(
         kinds(&m),
         [
@@ -121,14 +122,14 @@ fn gemini_cli_logs() {
 
 #[test]
 fn unknown_agent_through_genai_conventions() {
-    let recs = decode::traces(&fixture("genai-traces.json"));
+    let recs = decode::traces(&fixture("genai-traces.json")).unwrap();
     let m = map(&recs, &OtlpPrefs::default(), TAILED, 0);
     assert_eq!(kinds(&m), [EventKind::Usage, EventKind::ToolCall]);
     assert_eq!(m.ignored, 1, "a span with no GenAI meaning");
     let e = &m.batch.events;
     assert!(e
         .iter()
-        .all(|e| e.agent == "my-agent" && e.session_id == "conv-1"));
+        .all(|e| e.agent == "my-agent" && e.session_id == "otel:my-agent:conv-1"));
     assert_eq!(e[0].payload["input"], 500);
     assert_eq!(e[0].payload["cache_read"], 300);
     assert_eq!(e[0].payload["model"], "demo-model");
@@ -140,16 +141,16 @@ fn unknown_agent_through_genai_conventions() {
 
 #[test]
 fn retries_are_idempotent_and_records_without_session_are_ignored() {
-    let recs = decode::logs(&fixture("gemini-cli-logs.json"));
+    let recs = decode::logs(&fixture("gemini-cli-logs.json")).unwrap();
     let mut st = Store::open_in_memory().unwrap();
-    let first = map(&recs, &all_agents(), TAILED, 0).batch;
+    let first = map(&recs, &OtlpPrefs::default(), NOT_TAILED, 0).batch;
     let n = st.ingest(first, 0).unwrap().events.len();
     assert_eq!(n, 5);
     // The exporter retries the same request.
-    let again = map(&recs, &all_agents(), TAILED, 0).batch;
+    let again = map(&recs, &OtlpPrefs::default(), NOT_TAILED, 0).batch;
     assert!(st.ingest(again, 0).unwrap().events.is_empty());
     let s = st
-        .session("cccccccc-0000-4000-8000-000000000003")
+        .session("otel:gemini:cccccccc-0000-4000-8000-000000000003")
         .unwrap()
         .unwrap();
     assert_eq!(s.tokens_in, 2000);
@@ -160,14 +161,14 @@ fn retries_are_idempotent_and_records_without_session_are_ignored() {
         ts: 1,
         end_ts: None,
         attrs: Map::new(),
-        resource: Map::new(),
-        scope: String::new(),
+        resource: Default::default(),
+        scope: "".into(),
         body: Value::Null,
         trace_id: String::new(),
         span_id: String::new(),
         status_error: None,
     };
-    let m = map(&[orphan], &all_agents(), TAILED, 0);
+    let m = map(&[orphan], &OtlpPrefs::default(), NOT_TAILED, 0);
     assert!(m.batch.is_empty());
     assert_eq!(m.ignored, 1);
 }
@@ -180,10 +181,12 @@ fn agent_ids_from_service_name() {
         ts: 0,
         end_ts: None,
         attrs: Map::new(),
-        resource: [("service.name".to_owned(), json!(service))]
-            .into_iter()
-            .collect(),
-        scope: String::new(),
+        resource: std::sync::Arc::new(
+            [("service.name".to_owned(), json!(service))]
+                .into_iter()
+                .collect(),
+        ),
+        scope: "".into(),
         body: Value::Null,
         trace_id: String::new(),
         span_id: String::new(),
@@ -195,4 +198,78 @@ fn agent_ids_from_service_name() {
     assert_eq!(agent_id(&rec("Acme Agent/2")), "acme-agent-2");
     assert_eq!(agent_id(&rec("unknown_service:node")), "otel");
     assert_eq!(agent_id(&rec("")), "otel");
+}
+
+#[test]
+fn kept_tailed_agents_get_own_sessions_without_double_counting() {
+    let recs = decode::logs(&fixture("gemini-cli-logs.json")).unwrap();
+    let m = map(&recs, &all_agents(), TAILED, 0);
+    // Usage is counted from the chat recordings already; the rest is kept.
+    assert_eq!(
+        kinds(&m),
+        [
+            EventKind::SessionStart,
+            EventKind::Prompt,
+            EventKind::CommandExec,
+            EventKind::Error
+        ]
+    );
+    assert_eq!(m.skipped_counted, 1);
+    assert!(m
+        .batch
+        .sessions
+        .iter()
+        .all(|s| s.id == "otel:gemini:cccccccc-0000-4000-8000-000000000003"));
+    assert!(m
+        .batch
+        .events
+        .iter()
+        .all(|e| e.session_id.starts_with("otel:gemini:")));
+
+    // Tailed agent's session as the log reader stored it: OTLP must not touch it.
+    let mut st = Store::open_in_memory().unwrap();
+    let mut own =
+        fleetperch_core::SessionPatch::new("cccccccc-0000-4000-8000-000000000003", "gemini");
+    own.title = Some("from the logs".into());
+    own.model = Some("log-model".into());
+    st.ingest(
+        fleetperch_core::Batch {
+            sessions: vec![own],
+            events: Vec::new(),
+        },
+        0,
+    )
+    .unwrap();
+    st.ingest(m.batch, 0).unwrap();
+    let s = st
+        .session("cccccccc-0000-4000-8000-000000000003")
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.title.as_deref(), Some("from the logs"));
+    assert_eq!(s.model.as_deref(), Some("log-model"));
+    assert_eq!(s.tokens_in, 0);
+}
+
+#[test]
+fn a_session_end_from_a_kept_tailed_agent_is_skipped() {
+    let rec = OtelRecord {
+        signal: Signal::Log,
+        event_name: "gemini_cli.conversation_finished".into(),
+        ts: 1,
+        end_ts: None,
+        attrs: [("session.id".to_owned(), json!("s1"))]
+            .into_iter()
+            .collect(),
+        resource: Default::default(),
+        scope: "".into(),
+        body: Value::Null,
+        trace_id: String::new(),
+        span_id: String::new(),
+        status_error: None,
+    };
+    let kept = map(std::slice::from_ref(&rec), &all_agents(), TAILED, 0);
+    assert!(kept.batch.is_empty());
+    assert_eq!(kept.skipped_counted, 1);
+    let untailed = map(&[rec], &OtlpPrefs::default(), NOT_TAILED, 0);
+    assert_eq!(kinds(&untailed), [EventKind::SessionEnd]);
 }

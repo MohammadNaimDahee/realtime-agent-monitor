@@ -12,6 +12,9 @@ use serde::Deserialize;
 
 pub const AGENT_PREFIX: &str = "run:";
 pub const SESSION_PREFIX: &str = "run-";
+/// Largest accepted request body (axum's default, set explicitly so the wrapper's per-request
+/// cap in `run::report` stays below it).
+pub const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_EVENTS: usize = 500;
 const MAX_SUMMARY: usize = 500;
 const MAX_ID: usize = 128;
@@ -134,5 +137,31 @@ mod tests {
         let wire = serde_json::json!({ "sessions": [SessionPatch::new("run-1-2", "run:x")], "events": [ev] });
         let parsed: Body = serde_json::from_value(wire).expect("parses");
         assert_eq!(validate(parsed).map(|b| b.events.len()), Some(1));
+    }
+
+    #[tokio::test]
+    async fn body_limit_is_explicit() {
+        use tower::ServiceExt;
+        let store = fleetperch_core::store::Store::open_in_memory().expect("store");
+        let st = std::sync::Arc::new(crate::server::AppState::new(
+            std::sync::Arc::new(std::sync::Mutex::new(store)),
+            "tok".into(),
+            7420,
+            false,
+            3,
+        ));
+        let send = |body: Vec<u8>| {
+            let req = axum::http::Request::post("/api/ingest")
+                .header("host", "127.0.0.1:7420")
+                .header("content-type", "application/json")
+                .header(fleetperch_core::brand::TOKEN_HEADER, "tok")
+                .body(axum::body::Body::from(body))
+                .expect("request");
+            crate::server::router(st.clone()).oneshot(req)
+        };
+        let over = send(vec![b' '; MAX_BODY + 1]).await.expect("response");
+        assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let ok = send(b"{}".to_vec()).await.expect("response");
+        assert_eq!(ok.status(), StatusCode::NO_CONTENT);
     }
 }

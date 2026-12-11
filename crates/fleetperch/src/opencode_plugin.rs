@@ -45,13 +45,14 @@ fn plugin_dir() -> Option<PathBuf> {
     opencode::config_dir().map(|d| d.join("plugins").join(opencode::PLUGIN_DIR))
 }
 
-fn tmp_name(name: &str) -> String {
-    format!(".{name}.{}-tmp", brand::BIN)
+/// Whether a file name is one of our temporary copies of plugin file `file`.
+fn is_tmp_of(name: &str, file: &str) -> bool {
+    name.starts_with(&crate::fsutil::tmp_prefix(file))
 }
 
 /// Whether a file name is one we write (a plugin file or its temporary copy).
 fn is_our_name(name: &str) -> bool {
-    FILES.iter().any(|(f, _)| name == *f || name == tmp_name(f))
+    FILES.iter().any(|(f, _)| name == *f || is_tmp_of(name, f))
 }
 
 fn state(dir: &Path) -> State {
@@ -88,10 +89,7 @@ fn state(dir: &Path) -> State {
 fn write_files(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     for (name, body) in FILES {
-        let path = dir.join(name);
-        let tmp = dir.join(tmp_name(name));
-        std::fs::write(&tmp, body).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+        crate::fsutil::write_atomic(&dir.join(name), body.as_bytes())?;
     }
     Ok(())
 }
@@ -99,14 +97,25 @@ fn write_files(dir: &Path) -> Result<()> {
 /// Remove our files (and leftover temporary copies), then the directory if nothing else is
 /// left in it.
 fn remove_files(dir: &Path) -> Result<()> {
-    for (name, _) in FILES.iter().rev() {
-        for path in [dir.join(name), dir.join(tmp_name(name))] {
-            match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("removing {}", path.display()))
-                }
-                _ => {}
+    // Leftovers of an interrupted write, then the files themselves (entry first).
+    let leftovers: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    FILES.iter().any(|(f, _)| is_tmp_of(&n, f))
+                })
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default();
+    let files = FILES.iter().rev().map(|(name, _)| dir.join(name));
+    for path in leftovers.into_iter().chain(files) {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", path.display()))
             }
+            _ => {}
         }
     }
     let _ = std::fs::remove_dir(dir); // fails, harmlessly, if the user added files
@@ -265,7 +274,8 @@ mod tests {
         let dir = temp("partial");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("forwarder.js"), "// partial").unwrap();
-        std::fs::write(dir.join(tmp_name(ENTRY)), "// partial").unwrap();
+        let tmp = format!("{}-123-0", crate::fsutil::tmp_prefix(ENTRY));
+        std::fs::write(dir.join(tmp), "// partial").unwrap();
         assert_eq!(state(&dir), State::Outdated);
         remove_files(&dir).unwrap();
         assert!(!dir.exists(), "temp files removed too");

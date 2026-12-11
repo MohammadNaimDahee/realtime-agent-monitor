@@ -30,18 +30,27 @@ const DRAIN: Duration = Duration::from_millis(500);
 const FINAL_SEND: Duration = Duration::from_secs(2);
 const READ_BUF: usize = 16 * 1024;
 
+/// How to run the program.
+#[derive(Debug, Clone, Copy)]
+pub struct Options<'a> {
+    /// Agent name shown in the dashboard (default: the program's name).
+    pub name: Option<&'a str>,
+    /// Record lines typed into the program as prompts (`--no-input` turns it off).
+    pub record_input: bool,
+}
+
 /// Run the command and return the exit code to leave with.
-pub fn run(data_dir: Option<&PathBuf>, name: Option<&str>, argv: &[String]) -> i32 {
+pub fn run(data_dir: Option<&PathBuf>, opts: &Options, argv: &[String]) -> i32 {
     let Some(program) = argv.first() else {
         eprintln!("{} run: no command given", fleetperch_core::brand::BIN);
         return 2;
     };
     let (tx, rx) = mpsc::sync_channel::<Msg>(CHANNEL);
-    let reporter = start_reporter(data_dir, name, argv, rx);
+    let reporter = start_reporter(data_dir, opts.name, argv, rx);
 
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let result = match interactive.then(open_pty) {
-        Some(Ok(pty)) => run_pty(pty, argv, &tx),
+        Some(Ok(pty)) => run_pty(pty, argv, &tx, opts.record_input),
         Some(Err(e)) => {
             report::debug(&format!(
                 "no pseudo-terminal, running with plain pipes: {e:#}"
@@ -151,6 +160,7 @@ fn run_pty(
     (pair, raw): (portable_pty::PtyPair, RawMode),
     argv: &[String],
     tx: &SyncSender<Msg>,
+    record_input: bool,
 ) -> anyhow::Result<ExitInfo> {
     let mut cmd = portable_pty::CommandBuilder::from_argv(argv.iter().map(Into::into).collect());
     // Without this the program would start in the home directory.
@@ -206,6 +216,9 @@ fn run_pty(
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
+            // Echo state both before and after the keys reach the program: a password prompt
+            // that turns echo off (or back on) around this very read is still caught.
+            let before = record_input.then(|| input_hidden(&in_master)).flatten();
             if writer
                 .write_all(&buf[..n])
                 .and_then(|()| writer.flush())
@@ -213,7 +226,11 @@ fn run_pty(
             {
                 break;
             }
-            if let Some(hidden) = input_hidden(&in_master) {
+            if !record_input {
+                continue;
+            }
+            let after = input_hidden(&in_master);
+            if let Some(hidden) = capture::hidden_either(before, after) {
                 for line in lines.feed(&buf[..n], hidden) {
                     let _ = in_tx.try_send(Msg::Prompt(line));
                 }

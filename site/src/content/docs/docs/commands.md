@@ -94,7 +94,7 @@ The program runs exactly as it would on its own, in a pseudo-terminal, so colors
 
 - **Session start and end**, the working folder and Git branch, and the exit code. A non-zero exit also shows as an error in the [attention inbox](/docs/attention-inbox/).
 - **The program's output**, with colors and other terminal control codes removed, collected about once a second.
-- **Each line you type**, recorded as a prompt when you press Enter.
+- **Each line you type**, recorded as a prompt when you press Enter, with secrets masked before it leaves `fleetperch run`. **Typed input is recorded unless you pass `--no-input`** (`fleetperch run --no-input -- aider`), which records output, commands and the exit code only.
 - **Commands it starts** (child processes), so [risky-command rules](/docs/attention-inbox/) apply to them too.
 
 If the monitor is not running, the program runs normally and nothing is recorded. If the monitor starts later, the session appears from that point.
@@ -104,7 +104,7 @@ If the monitor is not running, the program runs normally and nothing is recorded
 It watches the terminal, not the agent's internals, so it is best effort compared with a real integration:
 
 - There are no tokens, costs, diffs or tool calls; output is plain text. Full-screen interfaces that redraw the screen produce choppy text.
-- Lines you type are followed through plain typing, backspace and Ctrl-U, not arrow-key editing or history recall. **A line typed while the terminal hides input (a password prompt) is never recorded.** On Windows, typed lines are not recorded at all, because hidden input can't be detected there.
+- Lines you type are followed through plain typing, backspace and Ctrl-U, not arrow-key editing or history recall. **A line typed while the terminal hides input (a password prompt) is never recorded**: the echo setting is checked both just before and just after each key press reaches the program. On Windows, typed lines are not recorded at all, because hidden input can't be detected there.
 - Child processes are found by checking the process list once a second, so very short commands can be missed. Set `FLEETPERCH_RUN_NO_PROCS=1` to switch this off.
 - Output beyond about 32 KB per second is counted but not stored.
 

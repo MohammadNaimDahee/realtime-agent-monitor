@@ -5,6 +5,7 @@ mod daemon;
 mod desktop_notify;
 mod doctor;
 mod export;
+mod fsutil;
 mod hook;
 mod ingest;
 mod init;
@@ -106,6 +107,10 @@ enum Command {
         /// Agent name shown in the dashboard (default: the program's name).
         #[arg(long)]
         name: Option<String>,
+        /// Don't record the lines typed into the program (by default they are recorded as
+        /// prompts, except while the program reads without echo, such as a password prompt).
+        #[arg(long)]
+        no_input: bool,
         /// The program and its arguments, after `--`.
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -121,6 +126,10 @@ enum Command {
         /// Stop keeping OTLP data from this agent (the default). Repeatable.
         #[arg(long, value_name = "AGENT")]
         exclude: Vec<String>,
+        /// Print the access token in the setup lines even when the output is not a terminal
+        /// (it is printed by default only to a terminal).
+        #[arg(long)]
+        show_token: bool,
     },
     /// Extra folders to look in for per-project agent logs (Aider).
     #[command(name = "project-dirs", subcommand)]
@@ -152,9 +161,18 @@ fn main() -> Result<()> {
         hook::run(agent, event.as_deref(), cli.data_dir.as_ref());
         return Ok(());
     }
-    if let Command::Run { name, command } = &cli.cmd {
+    if let Command::Run {
+        name,
+        no_input,
+        command,
+    } = &cli.cmd
+    {
         // No logging setup: the terminal belongs to the wrapped program.
-        std::process::exit(run::run(cli.data_dir.as_ref(), name.as_deref(), command));
+        let opts = run::Options {
+            name: name.as_deref(),
+            record_input: !no_input,
+        };
+        std::process::exit(run::run(cli.data_dir.as_ref(), &opts, command));
     }
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -255,7 +273,11 @@ fn main() -> Result<()> {
         Command::Service(a) => service::run_cmd(cli.data_dir.as_ref(), a),
         Command::Doctor => doctor::run(cli.data_dir.as_ref()),
         Command::Export(a) => export::run(cli.data_dir.as_ref(), a),
-        Command::Otlp { include, exclude } => otlp_settings(cli.data_dir, &include, &exclude),
+        Command::Otlp {
+            include,
+            exclude,
+            show_token,
+        } => otlp_settings(cli.data_dir, &include, &exclude, show_token),
         Command::ProjectDirs(c) => project_dirs(cli.data_dir, c),
         Command::Hook { .. } | Command::Run { .. } => unreachable!(),
     }
@@ -289,8 +311,9 @@ fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
             );
         }
         let mut events = 0;
+        let since = window_start(days);
         for f in &files {
-            match tailer::process_file(&store, a.as_ref(), f) {
+            match tailer::process_file(&store, a.as_ref(), f, Some(since)) {
                 Ok(o) => events += o.events.len(),
                 Err(e) => tracing::warn!("{}: {e:#}", f.display()),
             }
@@ -398,8 +421,13 @@ async fn poll_project_logs(state: server::Shared, import_days: u64) {
         (poller, changed) = match res {
             Ok(r) => r,
             Err(e) => {
+                // The poller went down with the task: start a fresh one (files are re-checked;
+                // their read offsets are in the store, so nothing is read twice).
                 tracing::warn!("project log poll failed: {e}");
-                return;
+                (
+                    project_logs::Poller::new(Duration::from_secs(import_days * 86_400)),
+                    Vec::new(),
+                )
             }
         };
         for (i, path) in changed {
@@ -437,10 +465,17 @@ async fn import_opencode(state: &server::Shared, import_days: u64) {
     }
 }
 
-/// `fleetperch otlp`: the receiver's address, and which log-read agents also keep OTLP data.
-/// The running monitor reads the setting on every request, so changes apply at once.
-fn otlp_settings(data_dir: Option<PathBuf>, include: &[String], exclude: &[String]) -> Result<()> {
+/// `fleetperch otlp`: how to point each agent's exporter here (with the token), and which
+/// log-read agents also keep OTLP data. The running monitor reads the setting on every request,
+/// so changes apply at once. The token is printed only to a terminal unless `--show-token`.
+fn otlp_settings(
+    data_dir: Option<PathBuf>,
+    include: &[String],
+    exclude: &[String],
+    show_token: bool,
+) -> Result<()> {
     use fleetperch_adapters::otlp::{OtlpPrefs, PREFS_KEY};
+    use std::io::IsTerminal as _;
     let (dir, mut store) = open_store(data_dir.as_ref())?;
     let tailed: Vec<&'static str> = fleetperch_adapters::all().iter().map(|a| a.id()).collect();
     for agent in include.iter().chain(exclude) {
@@ -460,10 +495,20 @@ fn otlp_settings(data_dir: Option<PathBuf>, include: &[String], exclude: &[Strin
         store.set_setting(PREFS_KEY, &prefs)?;
     }
     let port = paths::read_daemon_info(&dir).map_or(brand::DEFAULT_PORT, |i| i.port);
-    println!("OTLP/HTTP receiver: http://127.0.0.1:{port}/v1/logs, /v1/traces, /v1/metrics");
-    println!("Accepts JSON and protobuf. Metrics are accepted but not stored.\n");
+    let token = paths::load_or_create_token(&dir)?;
+    let show = show_token || std::io::stdout().is_terminal();
+    print!(
+        "{}",
+        otlp::setup_text(port, if show { &token } else { "<token>" })
+    );
+    if !show {
+        println!(
+            "\n<token> is the contents of {} (printed only to a terminal; add --show-token to print it here).",
+            dir.join("token").display()
+        );
+    }
     println!(
-        "OTLP data from agents whose session logs {} reads:",
+        "\nOTLP data from agents whose session logs {} reads:",
         brand::NAME
     );
     for a in &tailed {
@@ -471,7 +516,7 @@ fn otlp_settings(data_dir: Option<PathBuf>, include: &[String], exclude: &[Strin
         println!(
             "  {a}: {}",
             if kept {
-                "kept (events may appear twice: once from logs, once from OTLP)"
+                "kept, in separate `otel:` sessions; token usage, cost and \"finished\" come from the session logs only, so nothing is counted twice"
             } else {
                 "ignored (default; the session logs already cover it)"
             }
@@ -669,6 +714,14 @@ pub(crate) async fn scan_adapter(state: &server::Shared, i: usize, max_age: Opti
     }
 }
 
+/// Start of an import window of `days` days, in epoch ms.
+fn window_start(days: u64) -> i64 {
+    let span = i64::try_from(days)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(86_400_000);
+    fleetperch_core::now_ms().saturating_sub(span)
+}
+
 async fn process(state: &server::Shared, path: PathBuf) {
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -678,7 +731,8 @@ async fn process(state: &server::Shared, path: PathBuf) {
         if !st.monitored(adapter.id()) {
             return Ok(None);
         }
-        tailer::process_file(&st.store, adapter, &path).map(Some)
+        let since = window_start(st.import_days);
+        tailer::process_file(&st.store, adapter, &path, Some(since)).map(Some)
     })
     .await;
     match res {

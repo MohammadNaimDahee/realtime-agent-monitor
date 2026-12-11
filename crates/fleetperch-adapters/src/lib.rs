@@ -48,6 +48,13 @@ pub trait Adapter: Send + Sync {
         Batch::default()
     }
 
+    /// The per-file context to start a file with when it is first read (or read again from
+    /// the start). `since` is the start of the import window (epoch ms): an adapter whose
+    /// files hold many sessions (Aider) skips the ones that started before it. Default: none.
+    fn initial_context(&self, _since: Option<i64>) -> Value {
+        Value::Null
+    }
+
     /// File names this agent keeps inside each project folder instead of under
     /// [`Adapter::log_roots`] (Aider's `.aider.chat.history.md`). The daemon looks for them in
     /// known project folders. Empty for agents with a central log folder.

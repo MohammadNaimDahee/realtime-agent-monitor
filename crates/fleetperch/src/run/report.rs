@@ -19,6 +19,10 @@ pub const TICK: Duration = Duration::from_secs(1);
 const MAX_PENDING: usize = 500;
 /// Events per request.
 const MAX_PER_POST: usize = 200;
+/// Serialized bytes per request, kept well under the daemon's `/api/ingest` body limit
+/// ([`crate::ingest::MAX_BODY`]). A request always carries at least one event.
+const MAX_POST_BYTES: usize = 1536 * 1024;
+const _: () = assert!(MAX_POST_BYTES < crate::ingest::MAX_BODY);
 /// Child-process events per session, so a build spawning thousands of processes can't flood.
 const MAX_PROCESS_EVENTS: u32 = 500;
 const SUMMARY_CHARS: usize = 160;
@@ -129,7 +133,9 @@ impl Events {
         )
     }
 
+    /// A typed line. Secrets in it are masked here, before it leaves the process.
     pub fn prompt(&mut self, ts: i64, text: String) -> Event {
+        let text = fleetperch_core::redact::redact_str(&text);
         let summary = first_line(&text, SUMMARY_CHARS);
         self.make(ts, EventKind::Prompt, summary, json!({ "text": text }))
     }
@@ -191,8 +197,39 @@ fn endpoint(dir: &Path) -> Option<Endpoint> {
     })
 }
 
+/// Why a request did not succeed.
+#[derive(Debug)]
+enum PostError {
+    /// The daemon answered with this non-2xx status.
+    Status(u16),
+    /// No answer: not running, restarted, timed out.
+    Io(anyhow::Error),
+}
+
+impl PostError {
+    /// The daemon will never accept this body: retrying it would block every later event.
+    fn is_permanent(&self) -> bool {
+        matches!(self, Self::Status(400 | 413 | 422))
+    }
+}
+
+impl std::fmt::Display for PostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status(code) => write!(f, "daemon answered {code}"),
+            Self::Io(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl From<std::io::Error> for PostError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.into())
+    }
+}
+
 /// POST one JSON body; `Ok(())` only for a 2xx answer.
-fn post(ep: &Endpoint, path: &str, body: &[u8]) -> anyhow::Result<()> {
+fn post(ep: &Endpoint, path: &str, body: &[u8]) -> Result<(), PostError> {
     let addr = SocketAddr::from(([127, 0, 0, 1], ep.port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
     stream.set_write_timeout(Some(Duration::from_millis(1000)))?;
@@ -205,17 +242,28 @@ fn post(ep: &Endpoint, path: &str, body: &[u8]) -> anyhow::Result<()> {
         len = body.len()
     );
     stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
+    // The server may answer (413) and close before reading the whole body: a failed write is
+    // not the end, the status line may still be there.
+    let wrote = stream.write_all(body);
     let mut status = [0u8; 12];
-    stream.read_exact(&mut status)?;
+    if let Err(e) = stream.read_exact(&mut status) {
+        return Err(match wrote {
+            Err(w) => w.into(),
+            Ok(()) => e.into(),
+        });
+    }
     // "HTTP/1.1 2xx"
-    if status.starts_with(b"HTTP/1.") && status[9] == b'2' {
+    if !status.starts_with(b"HTTP/1.") {
+        return Err(PostError::Io(anyhow::anyhow!("not an HTTP answer")));
+    }
+    let code = std::str::from_utf8(&status[9..12])
+        .ok()
+        .and_then(|c| c.parse::<u16>().ok())
+        .ok_or_else(|| PostError::Io(anyhow::anyhow!("bad HTTP status line")))?;
+    if (200..300).contains(&code) {
         Ok(())
     } else {
-        anyhow::bail!(
-            "daemon answered {}",
-            String::from_utf8_lossy(&status[9..]).trim()
-        )
+        Err(PostError::Status(code))
     }
 }
 
@@ -252,7 +300,12 @@ pub fn report(data_dir: PathBuf, session: RunSession, rx: Receiver<Msg>) {
             }
             Ok(Msg::Exit(info)) => {
                 cut(&mut out, &mut events, &mut pending, true);
-                pending.extend(events.exit(now, &info));
+                // The end goes first: the wrapper exits soon after (see `FINAL_SEND`), and with
+                // a large output backlog the session must still end. Sending it ahead is safe:
+                // the store never lets an older event change a session's status.
+                let mut end: VecDeque<Event> = events.exit(now, &info).into();
+                flush(&data_dir, &mut ep, &patch, &mut end);
+                pending.extend(end);
                 flush(&data_dir, &mut ep, &patch, &mut pending);
                 return;
             }
@@ -294,21 +347,58 @@ fn flush(
         let Some(target) = ep.as_ref() else {
             return; // daemon not running: try again next tick
         };
-        let n = pending.len().min(MAX_PER_POST);
-        let batch: Vec<&Event> = pending.iter().take(n).collect();
-        let body = json!({ "sessions": [patch], "events": batch });
-        let Ok(bytes) = serde_json::to_vec(&body) else {
-            pending.drain(..n);
+        let Some((n, bytes)) = next_body(patch, pending) else {
+            // Nothing serializable at the front: drop it rather than stall.
+            pending.pop_front();
             continue;
         };
-        if let Err(e) = post(target, "/api/ingest", &bytes) {
-            debug(&format!("send failed: {e:#}"));
-            // The daemon may have restarted on another port: re-read it next time.
-            *ep = None;
-            return;
+        match post(target, "/api/ingest", &bytes) {
+            Ok(()) => {}
+            Err(e) if e.is_permanent() => {
+                // Retrying the same body would fail forever and hold back everything after it
+                // (including `session_end`): give up on this batch only.
+                debug(&format!("dropped {n} events: {e}"));
+            }
+            Err(e) => {
+                debug(&format!("send failed: {e}"));
+                // The daemon may have restarted on another port: re-read it next time.
+                *ep = None;
+                return;
+            }
         }
         pending.drain(..n);
     }
+}
+
+/// The next request body: `{"sessions":[patch],"events":[..]}` with as many pending events from
+/// the front as fit in [`MAX_PER_POST`] and [`MAX_POST_BYTES`], and always at least one.
+/// Returns how many events it holds; `None` if the first event can't be serialized.
+fn next_body(patch: &SessionPatch, pending: &VecDeque<Event>) -> Option<(usize, Vec<u8>)> {
+    let head = serde_json::to_vec(patch).ok()?;
+    let mut body = Vec::with_capacity(head.len() + 1024);
+    body.extend_from_slice(b"{\"sessions\":[");
+    body.extend_from_slice(&head);
+    body.extend_from_slice(b"],\"events\":[");
+    let mut n = 0;
+    for e in pending.iter().take(MAX_PER_POST) {
+        let Ok(one) = serde_json::to_vec(e) else {
+            break;
+        };
+        // +3: the separator and the closing "]}".
+        if n > 0 && body.len() + one.len() + 3 > MAX_POST_BYTES {
+            break;
+        }
+        if n > 0 {
+            body.push(b',');
+        }
+        body.extend_from_slice(&one);
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    body.extend_from_slice(b"]}");
+    Some((n, body))
 }
 
 pub fn debug(msg: &str) {
@@ -476,6 +566,16 @@ mod tests {
     }
 
     #[test]
+    fn typed_secrets_are_masked_before_sending() {
+        let mut ev = Events::new(session());
+        let key = format!("sk-ant-{}", "a1".repeat(20));
+        let e = ev.prompt(1, format!("use {key} please"));
+        assert!(!e.summary.contains(&key));
+        assert!(!e.payload["text"].as_str().unwrap_or("").contains(&key));
+        assert!(e.payload["text"].as_str().unwrap_or("").starts_with("use "));
+    }
+
+    #[test]
     fn process_events_are_capped() {
         let mut ev = Events::new(session());
         for i in 0..MAX_PROCESS_EVENTS {
@@ -505,6 +605,133 @@ mod tests {
         flush(&dir, &mut ep, &session().patch(), &mut pending);
         assert_eq!(pending.len(), MAX_PENDING);
         assert_eq!(pending.front().map(|e| e.id.as_str()), Some("e10"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn big_event(i: usize, bytes: usize) -> Event {
+        Event::new(
+            format!("run-1-2:{i}"),
+            "run-1-2",
+            "run:aider",
+            1,
+            EventKind::AssistantMessage,
+            "out",
+            json!({ "text": "\u{1b}".repeat(bytes) }),
+        )
+    }
+
+    #[test]
+    fn request_bodies_are_capped_by_bytes() {
+        // Escape-heavy output: each event serializes to ~6x its raw size.
+        let pending: VecDeque<Event> = (0..MAX_PER_POST).map(|i| big_event(i, 32 * 1024)).collect();
+        let (n, body) = next_body(&session().patch(), &pending).expect("body");
+        assert!((1..MAX_PER_POST).contains(&n), "{n}");
+        assert!(body.len() <= MAX_POST_BYTES, "{}", body.len());
+        let v: Value = serde_json::from_slice(&body).expect("valid JSON");
+        assert_eq!(v["events"].as_array().map(Vec::len), Some(n));
+        assert_eq!(v["sessions"][0]["id"], "run-1-2");
+        // One event larger than the cap still goes alone.
+        let huge: VecDeque<Event> = [big_event(0, MAX_POST_BYTES)].into();
+        assert_eq!(
+            next_body(&session().patch(), &huge).map(|(n, _)| n),
+            Some(1)
+        );
+        // Small events: limited by count.
+        let small: VecDeque<Event> = (0..MAX_PER_POST + 5).map(|i| big_event(i, 1)).collect();
+        assert_eq!(
+            next_body(&session().patch(), &small).map(|(n, _)| n),
+            Some(MAX_PER_POST)
+        );
+    }
+
+    /// A one-shot HTTP server answering every request with `status`; returns its port and the
+    /// number of requests it saw.
+    fn fake_daemon(
+        dir: &Path,
+        status: u16,
+    ) -> (
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        paths::write_daemon_info(
+            dir,
+            &paths::DaemonInfo {
+                port,
+                pid: 1,
+                version: "test".into(),
+                import_days: None,
+                no_notify: false,
+            },
+        )
+        .unwrap();
+        std::fs::write(dir.join("token"), "t").unwrap();
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen2 = seen.clone();
+        listener.set_nonblocking(false).unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    return;
+                };
+                seen2.fetch_add(1, Ordering::SeqCst);
+                read_request(&mut s);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        (seen, handle)
+    }
+
+    /// Read one whole request (head and `Content-Length` body), so closing doesn't reset.
+    fn read_request(s: &mut TcpStream) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let Ok(n) = s.read(&mut chunk) else { return };
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf);
+            if let Some(end) = text.find("\r\n\r\n") {
+                let len = text[..end]
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + len {
+                    return;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_batch_is_dropped_not_retried_forever() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("fp-run-413-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (seen, server) = fake_daemon(&dir, 413);
+        let mut ep = None;
+        let mut pending: VecDeque<Event> = (0..3).map(|i| big_event(i, 10)).collect();
+        flush(&dir, &mut ep, &session().patch(), &mut pending);
+        assert!(pending.is_empty(), "413 drops the batch");
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        // A transient failure (5xx) keeps the events for the next tick.
+        drop(server);
+        let dir2 = dir.join("b");
+        let _ = std::fs::create_dir_all(&dir2);
+        let (_seen, _server) = fake_daemon(&dir2, 503);
+        let mut ep = None;
+        let mut pending: VecDeque<Event> = (0..3).map(|i| big_event(i, 10)).collect();
+        flush(&dir2, &mut ep, &session().patch(), &mut pending);
+        assert_eq!(pending.len(), 3);
+        assert!(ep.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

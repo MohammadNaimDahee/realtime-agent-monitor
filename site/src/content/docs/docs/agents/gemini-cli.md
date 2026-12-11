@@ -57,7 +57,13 @@ Yes. Gemini CLI can export telemetry over OTLP/HTTP, and FleetPerch has an [Open
 }
 ```
 
-Then run `fleetperch otlp --include gemini`. Use the base address without a path: Gemini CLI adds `/v1/logs`, `/v1/traces` and `/v1/metrics` itself. Prompts are included unless you set `"logPrompts": false`.
+Set the FleetPerch token for Gemini CLI's exporter in the shell you start `gemini` from (`fleetperch otlp` prints this line with your token filled in; the token is also in `~/.fleetperch/token`):
+
+```sh
+export OTEL_EXPORTER_OTLP_HEADERS=x-fleetperch-token=<token>
+```
+
+Then run `fleetperch otlp --include gemini`. FleetPerch keeps Gemini's OTLP data in its own `otel:` sessions and leaves out its token usage, which the chat recordings already count. Use the base address without a path: Gemini CLI adds `/v1/logs`, `/v1/traces` and `/v1/metrics` itself. Prompts are included unless you set `"logPrompts": false`.
 
 ## Frequently asked questions
 

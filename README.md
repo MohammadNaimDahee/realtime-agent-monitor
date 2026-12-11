@@ -122,7 +122,7 @@ Other commands:
 | `fleetperch status` | Is it running, which agents are detected |
 | `fleetperch tui` | Terminal dashboard: live sessions, attention inbox, session timeline |
 | `fleetperch import --days 30` | Backfill history |
-| `fleetperch otlp` | Show the OpenTelemetry receiver and which agents' OTLP data is kept (`--include <agent>`) |
+| `fleetperch otlp` | Show the OpenTelemetry receiver, the exporter settings for each agent (with your token), and which agents' OTLP data is kept (`--include <agent>`) |
 | `fleetperch uninstall` | Remove the hooks (Claude Code, Copilot CLI, Gemini CLI, Cursor) and the OpenCode plugin |
 | `fleetperch project-dirs add <dir>` | Also look for Aider histories in this folder and the folders inside it (`list` / `remove`) |
 | `fleetperch service install` | Start at login (launchd, systemd or Windows; asks first; `uninstall` / `status`) |

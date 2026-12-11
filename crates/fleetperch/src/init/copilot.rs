@@ -8,6 +8,7 @@
 //! FleetPerch was removed) and no `permissionRequest` (exit code 2 denies; the prompt itself
 //! is already in the session log).
 
+use super::quote::{ps_quote, sh_quote};
 use super::{confirm, hook_exe, read_json, write_atomic};
 use anyhow::Result;
 use fleetperch_adapters::copilot::{copilot_home, ID};
@@ -30,16 +31,6 @@ const TIMEOUT_SECS: u32 = 5;
 
 fn hooks_path() -> Option<PathBuf> {
     copilot_home().map(|h| h.join("hooks").join(format!("{}.json", brand::BIN)))
-}
-
-/// POSIX single-quoting: safe for any path, including spaces, `$` and quotes.
-pub(super) fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// PowerShell single-quoting (literal string; `'` doubles).
-pub(super) fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
 }
 
 /// Pure (tested): the whole hooks file for a given binary path.

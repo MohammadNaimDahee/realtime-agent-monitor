@@ -103,8 +103,14 @@ fn main_window(app: &AppHandle, state: Arc<Monitor>) -> tauri::Result<WebviewWin
         .build()
 }
 
+/// The app's own pages: `tauri://localhost` (macOS, Linux) or `http://tauri.localhost`
+/// (Windows). Scheme and host must both match.
 fn is_app_page(url: &Url) -> bool {
-    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => true,
+        ("http", Some("tauri.localhost")) => url.port().is_none(),
+        _ => false,
+    }
 }
 
 fn is_dashboard(url: &Url, port: u16) -> bool {
@@ -270,5 +276,10 @@ mod tests {
         assert!(!is_dashboard(&url("http://localhost:7420/"), 7420));
         assert!(!is_dashboard(&url("https://127.0.0.1:7420/"), 7420));
         assert!(!is_app_page(&url("https://example.com/")));
+        // The host alone is not enough: the scheme must be the app's too.
+        assert!(!is_app_page(&url("ftp://tauri.localhost/")));
+        assert!(!is_app_page(&url("ws://tauri.localhost/")));
+        assert!(!is_app_page(&url("tauri://evil.example/")));
+        assert!(!is_app_page(&url("http://tauri.localhost:8080/")));
     }
 }

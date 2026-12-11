@@ -23,15 +23,21 @@ pub fn data_dir() -> Result<PathBuf> {
         .join(brand::DATA_DIR))
 }
 
-/// The bundled CLI next to this executable (where Tauri puts `externalBin` sidecars),
-/// else whatever `fleetperch` is on PATH.
-pub fn sidecar() -> PathBuf {
+/// The bundled CLI next to this executable (where Tauri puts `externalBin` sidecars).
+/// Release builds run only that one: a `fleetperch` found on PATH could be anything. Debug
+/// builds (`cargo tauri dev`, where nothing is bundled) fall back to PATH.
+pub fn sidecar() -> Result<PathBuf> {
     let name = format!("{}{}", brand::BIN, std::env::consts::EXE_SUFFIX);
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join(&name)))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from(name))
+    let bundled = std::env::current_exe()
+        .context("locating the app")?
+        .parent()
+        .map(|d| d.join(&name))
+        .context("locating the app's folder")?;
+    if bundled.is_file() || cfg!(not(debug_assertions)) {
+        Ok(bundled)
+    } else {
+        Ok(PathBuf::from(name))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,7 +60,7 @@ pub fn ensure_running(dir: &Path) -> Result<(u16, bool)> {
     if let Some(port) = running_port(dir) {
         return Ok((port, false));
     }
-    let exe = sidecar();
+    let exe = sidecar()?;
     // `start -d` returns once the monitor answers (or fails with a pointer to daemon.log).
     let out = Command::new(&exe)
         .args(["start", "--detach", "--no-open"])
@@ -80,7 +86,7 @@ pub fn ensure_running(dir: &Path) -> Result<(u16, bool)> {
 
 /// Stop the monitor through the CLI (graceful shutdown via its token-protected endpoint).
 pub fn stop() -> Result<()> {
-    let status = Command::new(sidecar())
+    let status = Command::new(sidecar()?)
         .arg("stop")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

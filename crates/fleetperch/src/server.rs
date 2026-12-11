@@ -49,6 +49,8 @@ pub struct AppState {
     pub shutdown: tokio::sync::Notify,
     /// The database file, for read-only side connections (exports).
     pub db_path: std::sync::OnceLock<std::path::PathBuf>,
+    /// Admission control for the OTLP receiver (see [`otlp::limit`]).
+    pub otlp_permits: tokio::sync::Semaphore,
 }
 
 pub type Shared = Arc<AppState>;
@@ -94,6 +96,7 @@ impl AppState {
             last_question: Mutex::new(HashMap::new()),
             shutdown: tokio::sync::Notify::new(),
             db_path: std::sync::OnceLock::new(),
+            otlp_permits: tokio::sync::Semaphore::new(otlp::MAX_CONCURRENT),
         }
     }
 
@@ -241,14 +244,18 @@ pub fn router(state: Shared) -> Router {
         .route("/scope", post(set_scope))
         .route("/scope/purge", post(purge_scope))
         .route("/hooks/{agent}", post(hook))
-        .route("/ingest", post(crate::ingest::ingest))
+        .route(
+            "/ingest",
+            post(crate::ingest::ingest).layer(DefaultBodyLimit::max(crate::ingest::MAX_BODY)),
+        )
         .merge(remote_notify::routes());
     // OTLP/HTTP receiver for agents' OpenTelemetry exporters (see `otlp.rs`).
     let otlp = Router::new()
         .route("/logs", post(otlp::logs))
         .route("/traces", post(otlp::traces))
         .route("/metrics", post(otlp::metrics))
-        .layer(DefaultBodyLimit::max(otlp::MAX_BODY));
+        .layer(DefaultBodyLimit::max(otlp::MAX_BODY))
+        .layer(middleware::from_fn_with_state(state.clone(), otlp::limit));
     Router::new()
         .nest("/api", api)
         .nest("/v1", otlp)
@@ -275,13 +282,17 @@ async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
         return (StatusCode::FORBIDDEN, "bad host").into_response();
     }
     if otlp::PATHS.contains(&req.uri().path()) {
-        // Agents' OTLP exporters send no token and no Origin. Only browsers send an Origin, so
-        // refusing every request that has one keeps web pages out of this token-free path.
+        // Agents' OTLP exporters never send an Origin; only browsers do, so any request with one
+        // is refused outright. The token comes as a header set through the exporter's
+        // configuration (`OTEL_EXPORTER_OTLP_HEADERS`).
         if headers.contains_key(header::ORIGIN) {
             return (StatusCode::FORBIDDEN, "bad origin").into_response();
         }
         if req.method() != axum::http::Method::POST {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        if !token_ok(headers, &st.token) {
+            return (StatusCode::UNAUTHORIZED, "missing or bad token").into_response();
         }
         return next.run(req).await;
     }
@@ -293,15 +304,17 @@ async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
             return (StatusCode::FORBIDDEN, "bad origin").into_response();
         }
     }
-    if req.method() != axum::http::Method::GET {
-        let tok = headers
-            .get(brand::TOKEN_HEADER)
-            .and_then(|t| t.to_str().ok());
-        if tok != Some(st.token.as_str()) {
-            return (StatusCode::UNAUTHORIZED, "missing or bad token").into_response();
-        }
+    if req.method() != axum::http::Method::GET && !token_ok(headers, &st.token) {
+        return (StatusCode::UNAUTHORIZED, "missing or bad token").into_response();
     }
     next.run(req).await
+}
+
+fn token_ok(headers: &HeaderMap, token: &str) -> bool {
+    headers
+        .get(brand::TOKEN_HEADER)
+        .and_then(|t| t.to_str().ok())
+        .is_some_and(|t| t.trim() == token)
 }
 
 pub(crate) type ApiResult = Result<Response, ApiError>;

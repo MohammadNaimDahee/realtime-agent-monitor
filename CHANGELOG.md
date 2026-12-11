@@ -31,6 +31,24 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 - `restart` and `update` restart through the login service when it runs FleetPerch.
 - `fleetperch update` recognizes Scoop, winget and npm installs and prints the right upgrade command instead of trying to replace a file the package manager owns.
 - Agent hooks written by `fleetperch init` point at Homebrew's `bin/fleetperch` link (and Scoop's `current` folder) rather than the versioned folder, so they keep working after `brew upgrade` or `scoop update`.
+- `fleetperch run --no-input` records output, commands and the exit code but not typed lines.
+
+### Security
+
+- The OpenTelemetry receiver requires the per-install token (`x-fleetperch-token` header, set with `OTEL_EXPORTER_OTLP_HEADERS`; `fleetperch otlp` prints the exact lines). Requests are limited to 4 MB (also after gunzip) and 10,000 records, a few are handled at a time, and decoding runs off the async runtime.
+- OTLP data goes only into its own `otel:<agent>:<id>` sessions and never changes a session read from logs or hooks. For log-read agents kept with `--include`, OTLP token usage, cost and "session ended" are skipped, so nothing is counted twice.
+- `fleetperch run` masks secrets in typed lines before sending them, and checks for hidden input (password prompts) both before and after each key press.
+- Config files edited by `init`/`uninstall` keep their permissions, are replaced at their target when they are symlinks, are flushed to disk before the rename, and their backups are readable only by you.
+- Claude Code and Gemini CLI hook commands quote the binary path for the shell; `init` updates older hooks (`init --check` reports them as outdated) and `uninstall` still removes them.
+- The desktop app only treats `tauri://localhost` and `http://tauri.localhost` as its own pages, and release builds run only the bundled `fleetperch`, never one from `PATH`.
+- The macOS notarization workflow deletes the decoded API key on every exit.
+
+### Fixed
+
+- `fleetperch run` no longer stops reporting after a too-large request: requests are capped at 1.5 MB, and a batch the monitor rejects is dropped instead of retried forever. `/api/ingest` has an explicit 2 MB limit.
+- `init` refuses (and changes nothing) when Claude Code's, Cursor's or Gemini CLI's `hooks`, or one of its event lists, is not in the documented shape, instead of replacing it.
+- Aider history files no longer import runs older than the import window on first read, and long replies are parsed without copying the whole reply on every line.
+- The project-log poller keeps running after an internal error.
 
 ## 0.2.1 - 2026-12-11
 
