@@ -291,6 +291,42 @@ export interface NotificationSettings {
   context_choices: number[];
 }
 
+/** A remote notification channel. Credentials are never sent to the dashboard: only masked. */
+export type RemoteChannel = "ntfy" | "webhook" | "slack" | "discord";
+
+export interface RemoteUrlChannel {
+  enabled: boolean;
+  /** A webhook URL is saved. */
+  configured: boolean;
+  /** Masked URL (scheme and host, then the last characters). */
+  url: string | null;
+}
+
+/** Settings → Notifications → Phone & chat (opt-in; sends alerts off this machine). */
+export interface RemoteNotificationSettings {
+  /** Started with `--no-notify`: choices are saved but nothing is sent. */
+  disabled_by_flag: boolean;
+  on_finish: boolean;
+  /** Send the redacted alert detail, not only its title. */
+  details: boolean;
+  ntfy: { enabled: boolean; configured: boolean; server: string; topic: string | null; token: string | null };
+  webhook: RemoteUrlChannel;
+  slack: RemoteUrlChannel;
+  discord: RemoteUrlChannel;
+}
+
+/** A change to the remote channels. For `url`, `topic` and `token`, `""` removes the saved value. */
+export interface RemoteNotificationChange {
+  channel?: RemoteChannel;
+  enabled?: boolean;
+  server?: string;
+  topic?: string;
+  token?: string;
+  url?: string;
+  on_finish?: boolean;
+  details?: boolean;
+}
+
 /** Settings → Approvals: answering permission prompts from the dashboard. */
 export interface ApprovalSettings {
   enabled: boolean;

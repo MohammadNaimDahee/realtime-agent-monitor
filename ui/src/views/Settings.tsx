@@ -5,6 +5,7 @@ import { api } from "../api";
 import type { AgentSettings, ProjectOption, ScopeKind, Settings as SettingsData } from "../types";
 import { agentInfo, basename, compact, relTime, sessionTitle, sortAgents } from "../format";
 import { useNow } from "../hooks";
+import { RemoteNotificationsCard } from "./RemoteNotifications";
 import { AgentDot, AgentMark, Button, Card, CardHeader, cx, Empty, Skeleton, Tag } from "../components/ui";
 
 export function Settings() {
@@ -26,6 +27,7 @@ export function Settings() {
             ["models", "Models"],
             ["muted", "Muted sessions"],
             ["notifications", "Notifications"],
+            ["remote", "Phone & chat"],
             ["approvals", "Approvals"],
             ["privacy", "Privacy"],
           ].map(([id, label]) => (
@@ -49,6 +51,7 @@ export function Settings() {
             <ModelsCard d={d} />
             <MutedCard d={d} />
             <NotificationsCard d={d} />
+            <RemoteNotificationsCard />
             <ApprovalsCard d={d} />
           </>
         )}
@@ -56,7 +59,7 @@ export function Settings() {
         <Card id="set-privacy" className="scroll-mt-4">
           <CardHeader icon={<ShieldCheck className="size-4" />} title="Privacy" />
           <ul className="space-y-1.5 px-4 pb-4 text-xs text-fg-2">
-            <Check>Everything stays on this machine. The dashboard is served on 127.0.0.1 only.</Check>
+            <Check>Everything stays on this machine unless you set up phone & chat notifications. The dashboard is served on 127.0.0.1 only.</Check>
             <Check>API keys, tokens and other secrets are masked before anything is stored.</Check>
             <Check>Anything you switch off here is dropped before it is stored.</Check>
             <Check>No telemetry. FleetPerch never phones home.</Check>

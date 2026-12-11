@@ -8,6 +8,7 @@ mod export;
 mod hook;
 mod init;
 mod paths;
+mod remote_notify;
 mod server;
 mod service;
 mod tailer;
@@ -308,6 +309,7 @@ async fn start(
         notify_enabled,
         import_days,
     ));
+    state.remote.load(&dir);
     paths::write_daemon_info(
         &dir,
         &paths::DaemonInfo {

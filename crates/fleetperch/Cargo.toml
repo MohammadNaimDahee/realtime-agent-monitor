@@ -27,6 +27,8 @@ mime_guess.workspace = true
 getrandom.workspace = true
 rusqlite.workspace = true
 chrono.workspace = true
+# Remote notifications (opt-in). Same version/features axoupdater already pulls in: no new crates.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 axoupdater = { version = "0.10", default-features = false, features = ["github_releases", "blocking"] }
 
 # Linux: D-Bus (pure Rust, no notify-send needed). Windows: native toasts. macOS uses osascript.

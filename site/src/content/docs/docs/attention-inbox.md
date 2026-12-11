@@ -31,6 +31,7 @@ The rules favor precision over recall: a noisy inbox gets ignored.
 | Runs with sudo | Warn | Any `sudo` command |
 | World-writable permissions | Warn | `chmod 777`, `chmod -R 777` |
 | Repeated the same action 4 times | Warn | The same tool call, command or edit 4 times within the agent's last 10 actions |
+| Two sessions edited the same file | Warn | Two different sessions (of the same or different agents) edit the same file, by its full path, within 10 minutes of each other. Names both sessions. |
 | Context is large: run /compact | Warn | A live session's context passes your threshold (200K tokens by default) |
 
 Template files such as `.env.example`, `.env.sample` and `.env.template`, and public keys (`*.pub`), are not flagged. Text inside heredocs (for example a script or a README the agent writes) is not treated as a command, so writing documentation that *mentions* `rm -rf` does not raise an alarm.
@@ -60,6 +61,8 @@ Yes, on macOS, Windows and Linux, so you can keep the dashboard closed. Only thi
 On macOS, notifications are sent through the system's AppleScript notifier, so macOS lists them under **Script Editor**: allow Script Editor in **System Settings → Notifications**, and note that clicking one opens Script Editor rather than FleetPerch. Showing FleetPerch's own name and icon needs a signed FleetPerch app, which is planned. On Windows they appear as toasts in the notification center, and on Linux through your desktop's notification service with FleetPerch's icon.
 
 Notifications contain the redacted item title and detail, at most one per session every 15 seconds. `fleetperch start --no-notify` turns them off regardless of these settings.
+
+Away from your computer? The same alerts can go to your phone with ntfy, or to Slack, Discord or a webhook. That is opt-in and sends data off your machine: see [Phone, Slack and Discord notifications](/docs/notifications/).
 
 ## Can I write my own rules?
 

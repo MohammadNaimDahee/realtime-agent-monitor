@@ -10,7 +10,9 @@ order: 1
 
 ## What leaves my machine?
 
-Nothing. FleetPerch makes no outbound network requests of its own: no telemetry, no analytics, no crash reporting and no update checks. Update checks, if they are ever added, will only run with your consent. The dashboard is embedded in the binary and loads no external scripts, fonts or images.
+Nothing, unless you set it up. FleetPerch makes no outbound network requests of its own: no telemetry, no analytics, no crash reporting and no automatic update checks (`fleetperch update` checks only when you run it). The dashboard is embedded in the binary and loads no external scripts, fonts or images.
+
+The one exception is opt-in: if you set up [phone, Slack, Discord or webhook notifications](/docs/notifications/), alerts are sent to the services you chose. They are off by default, redacted and shortened before sending, and contain only the alert title unless you turn on details.
 
 ## Where is my data stored?
 
@@ -21,6 +23,7 @@ In the data directory, `~/.fleetperch` by default (override it with `--data-dir`
 | `fleetperch.db` | SQLite database (WAL mode, full-text search) with sessions, events, attention items and settings |
 | `token` | Per-install secret that protects changing actions on the local server |
 | `daemon.json` | Port and process ID of the running daemon |
+| `remote-notify.json` | Only if you set up phone or chat notifications: their webhook URLs, topic and token, readable only by you |
 
 To delete everything, stop FleetPerch and remove the folder. To delete part of it, use **Remove data** in [Settings](/docs/choosing-what-to-monitor/).
 

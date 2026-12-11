@@ -4,7 +4,7 @@
 
 use crate::approvals::{self, ApprovalPrefs, Approvals, Decision, PendingView};
 use crate::tailer::lock;
-use crate::{desktop_notify, export, ui};
+use crate::{desktop_notify, export, remote_notify, ui};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use fleetperch_adapters::Adapter;
 use fleetperch_core::scope::ScopeKind;
 use fleetperch_core::store::{EventFilter, IngestOutcome, Store};
-use fleetperch_core::{brand, now_ms, AttentionStatus, Batch, LiveMessage, Severity};
+use fleetperch_core::{brand, now_ms, AttentionStatus, Batch, LiveMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -34,6 +34,8 @@ pub struct AppState {
     /// Permission prompts waiting for an answer from the dashboard.
     pub approvals: Approvals,
     approval_prefs: RwLock<ApprovalPrefs>,
+    /// Opt-in ntfy / webhook / Slack / Discord notifications.
+    pub remote: remote_notify::Remote,
     pub adapters: Vec<Box<dyn Adapter>>,
     /// Agents the user switched off in settings (mirrors the store).
     disabled: RwLock<BTreeSet<String>>,
@@ -57,7 +59,7 @@ impl AppState {
         import_days: u64,
     ) -> Self {
         let (live, _) = broadcast::channel(4096);
-        let (disabled, notify_prefs, approval_prefs) = {
+        let (disabled, notify_prefs, approval_prefs, remote_prefs) = {
             let s = lock(&store);
             let prefs = s.setting(NOTIFY_KEY).ok().flatten().unwrap_or_default();
             let ap = s
@@ -65,7 +67,12 @@ impl AppState {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            (s.scope().agents_off.clone(), prefs, ap)
+            let remote = s
+                .setting(remote_notify::PREFS_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            (s.scope().agents_off.clone(), prefs, ap, remote)
         };
         Self {
             disabled: RwLock::new(disabled),
@@ -78,6 +85,7 @@ impl AppState {
             notify_prefs: RwLock::new(notify_prefs),
             approvals: Approvals::default(),
             approval_prefs: RwLock::new(approval_prefs),
+            remote: remote_notify::Remote::new(remote_prefs),
             adapters: fleetperch_adapters::all(),
             last_notified: Mutex::new(HashMap::new()),
             last_question: Mutex::new(HashMap::new()),
@@ -114,7 +122,7 @@ impl AppState {
             }
         }
         for a in out.attention {
-            if a.status == AttentionStatus::Open && self.should_notify(&a) {
+            if a.status == AttentionStatus::Open {
                 self.maybe_notify(&a);
             }
             send(LiveMessage::Attention(a));
@@ -168,14 +176,15 @@ impl AppState {
     /// Needs-you alerts (high and critical) always notify; "finished" only when opted in.
     fn should_notify(&self, a: &fleetperch_core::Attention) -> bool {
         let prefs = self.notify_prefs();
-        self.notify_allowed
-            && prefs.enabled
-            && (a.severity >= Severity::High
-                || (prefs.on_finish && a.rule_id == FINISHED_RULE)
-                || a.rule_id == fleetperch_core::store::CONTEXT_RULE)
+        self.notify_allowed && prefs.enabled && remote_notify::triggers(a, prefs.on_finish)
     }
 
     fn maybe_notify(&self, a: &fleetperch_core::Attention) {
+        let desktop = self.should_notify(a);
+        let remote = self.notify_allowed && self.remote.wants(a);
+        if !desktop && !remote {
+            return;
+        }
         // At most one notification per session every 15 s.
         let now = now_ms();
         let mut last = self.last_notified.lock().unwrap_or_else(|e| e.into_inner());
@@ -189,7 +198,12 @@ impl AppState {
             .find(|x| x.id() == a.agent)
             .map(|x| x.display_name())
             .unwrap_or(&a.agent);
-        desktop_notify::send(a, name);
+        if desktop {
+            desktop_notify::send(a, name);
+        }
+        if remote {
+            self.remote.send(a, name);
+        }
     }
 }
 
@@ -222,7 +236,8 @@ pub fn router(state: Shared) -> Router {
         .route("/notifications/test", post(test_notification))
         .route("/scope", post(set_scope))
         .route("/scope/purge", post(purge_scope))
-        .route("/hooks/{agent}", post(hook));
+        .route("/hooks/{agent}", post(hook))
+        .merge(remote_notify::routes());
     Router::new()
         .nest("/api", api)
         .route("/ws", get(ws))
@@ -731,7 +746,6 @@ async fn project_settings(State(st): State<Shared>, Query(q): Query<ProjectQuery
 }
 
 const NOTIFY_KEY: &str = "notify.prefs";
-const FINISHED_RULE: &str = "attention.finished";
 
 /// The user's desktop-notification choices, saved in the settings table.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

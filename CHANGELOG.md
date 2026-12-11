@@ -9,6 +9,9 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 - `fleetperch service install|uninstall|status`: start FleetPerch at login (launchd, systemd user unit or XDG autostart, Windows Run key). Asks first.
 - `fleetperch doctor`: read-only setup check with a fix for each problem.
 - `fleetperch export <session-id>`: a session as Markdown or JSON. Also an Export button in the session view.
+- **Phone and chat notifications (opt-in).** Send the same alerts as desktop notifications to ntfy, Slack, Discord or any webhook, with a "Send test" for each. Off by default; this sends data off your machine. Only the alert title is sent unless you turn on details, secrets are masked, and webhook URLs and tokens are stored readable only by you and never shown in full.
+- **File conflicts.** The Inbox warns when two sessions, of the same or different agents, edit the same file within 10 minutes, and names both.
+- Architecture decision records in `docs/adr/`.
 
 ### Changed
 

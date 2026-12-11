@@ -51,6 +51,7 @@ export default defineConfig({
           items: [
             { label: 'Attention inbox and rules', link: '/docs/attention-inbox/' },
             { label: 'Approve or deny from the dashboard', link: '/docs/approvals/' },
+            { label: 'Phone, Slack and Discord notifications', link: '/docs/notifications/' },
             { label: 'Subagents', link: '/docs/subagents/' },
             { label: 'Choosing what to monitor', link: '/docs/choosing-what-to-monitor/' },
           ],

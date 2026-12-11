@@ -16,6 +16,9 @@ import type {
   SessionTools,
   ApprovalSettings,
   PendingApproval,
+  RemoteChannel,
+  RemoteNotificationChange,
+  RemoteNotificationSettings,
 } from "./types";
 
 /** Per-install token, injected by the daemon into the served page. Needed for POSTs. */
@@ -35,6 +38,20 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(path, { method: "POST", headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return (await res.json()) as T;
+}
+
+/** Like `post`, but a failed request throws the daemon's own `{ error }` message when it sent one. */
+async function postExplained<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "x-fleetperch-token": token(), "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    throw new Error(typeof data?.error === "string" ? data.error : `${res.status} ${res.statusText}`);
+  }
   return (await res.json()) as T;
 }
 
@@ -68,6 +85,9 @@ export const api = {
   settings: () => get<Settings>("/api/settings"),
   setNotifications: (change: Partial<Pick<NotificationSettings, "enabled" | "on_finish" | "context_alert">>) => post<NotificationSettings>("/api/notifications", change),
   testNotification: () => post<{ ok: boolean }>("/api/notifications/test"),
+  remoteNotifications: () => get<RemoteNotificationSettings>("/api/notifications/remote"),
+  setRemoteNotifications: (change: RemoteNotificationChange) => postExplained<RemoteNotificationSettings>("/api/notifications/remote", change),
+  testRemoteNotification: (channel: RemoteChannel) => postExplained<{ ok: boolean }>("/api/notifications/remote/test", { channel }),
   approvals: () => get<PendingApproval[]>("/api/approvals"),
   /** Answer a waiting permission prompt. `rule`: index of a suggested rule to remember. */
   decide: (id: string, body: { decision: "allow" | "deny" | "answer"; rule?: number; message?: string; answers?: Record<string, string> }) => post<{ ok: boolean }>(`/api/approvals/${enc(id)}`, body),

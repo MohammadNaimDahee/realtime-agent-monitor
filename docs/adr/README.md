@@ -1,0 +1,14 @@
+# Architecture decision records
+
+Significant design decisions for FleetPerch, one file each, in the usual
+Context / Decision / Consequences format. To change an accepted decision, add a new record with
+the next number and mark the old one "Superseded by NNNN".
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-rust-daemon-and-embedded-react-ui.md) | Rust daemon with an embedded React dashboard | Accepted |
+| [0002](0002-deterministic-event-ids-and-idempotent-ingest.md) | Deterministic event IDs and idempotent ingest | Accepted |
+| [0003](0003-local-only-security-model.md) | Local-only security model: 127.0.0.1, Host/Origin checks, per-install token | Accepted |
+| [0004](0004-approvals-via-blocking-hooks-fail-open.md) | Dashboard approvals through blocking hooks that fail open | Accepted |
+| [0005](0005-macos-notifications-via-osascript.md) | macOS desktop notifications through osascript | Accepted |
+| [0006](0006-opt-in-remote-notification-channels.md) | Opt-in remote notification channels | Accepted |
