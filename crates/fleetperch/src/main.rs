@@ -10,6 +10,7 @@ mod init;
 mod opencode_import;
 mod opencode_plugin;
 mod paths;
+mod project_logs;
 mod remote_notify;
 mod server;
 mod service;
@@ -96,6 +97,9 @@ enum Command {
     Doctor,
     /// Export one session as Markdown or JSON.
     Export(export::ExportArgs),
+    /// Extra folders to look in for per-project agent logs (Aider).
+    #[command(name = "project-dirs", subcommand)]
+    ProjectDirs(ProjectDirsCmd),
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
     Hook {
@@ -104,6 +108,16 @@ enum Command {
         #[arg(long)]
         event: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ProjectDirsCmd {
+    /// List the folders searched for Aider chat histories.
+    List,
+    /// Search this folder, and the folders directly inside it.
+    Add { dir: PathBuf },
+    /// Stop searching this folder.
+    Remove { dir: PathBuf },
 }
 
 fn main() -> Result<()> {
@@ -211,6 +225,7 @@ fn main() -> Result<()> {
         Command::Service(a) => service::run_cmd(cli.data_dir.as_ref(), a),
         Command::Doctor => doctor::run(cli.data_dir.as_ref()),
         Command::Export(a) => export::run(cli.data_dir.as_ref(), a),
+        Command::ProjectDirs(c) => project_dirs(cli.data_dir, c),
         Command::Hook { .. } => unreachable!(),
     }
 }
@@ -230,7 +245,18 @@ fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
             println!("{}: off in settings, skipped", a.display_name());
             continue;
         }
-        let files = tailer::scan(a.as_ref(), Some(Duration::from_secs(days * 86_400)));
+        let mut files = tailer::scan(a.as_ref(), Some(Duration::from_secs(days * 86_400)));
+        if !a.project_log_names().is_empty() {
+            // Per-project logs (Aider): everything the poller would pick up on first start.
+            let mut poller = project_logs::Poller::new(Duration::from_secs(days * 86_400));
+            let adapters = vec![fleetperch_adapters::by_id(a.id()).context("adapter")?];
+            files.extend(
+                poller
+                    .poll(&store, &adapters, |_| true)
+                    .into_iter()
+                    .map(|(_, f)| f),
+            );
+        }
         let mut events = 0;
         for f in &files {
             match tailer::process_file(&store, a.as_ref(), f) {
@@ -238,8 +264,8 @@ fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
                 Err(e) => tracing::warn!("{}: {e:#}", f.display()),
             }
         }
-        if a.log_roots().is_empty() {
-            continue; // no session logs (OpenCode): imported from its database below
+        if a.log_roots().is_empty() && a.project_log_names().is_empty() {
+            continue; // no session logs (OpenCode, Cursor): database import or hooks only
         }
         println!(
             "{}: {} files, {} new events",
@@ -262,6 +288,95 @@ fn import(data_dir: Option<PathBuf>, days: u64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn project_dirs(data_dir: Option<PathBuf>, cmd: ProjectDirsCmd) -> Result<()> {
+    let (_, mut store) = open_store(data_dir.as_ref())?;
+    let mut dirs: Vec<String> = store.setting(project_logs::DIRS_KEY)?.unwrap_or_default();
+    let normalize = |d: &PathBuf| -> Result<String> {
+        let c = std::fs::canonicalize(d)
+            .with_context(|| format!("{} is not an existing folder", d.display()))?;
+        anyhow::ensure!(c.is_dir(), "{} is not a folder", d.display());
+        Ok(c.to_string_lossy().into_owned())
+    };
+    match cmd {
+        ProjectDirsCmd::List => {
+            if dirs.is_empty() {
+                println!("No folders added. Aider histories are looked for in the folders of");
+                println!(
+                    "sessions {} already knows, their git roots and your home folder.",
+                    brand::NAME
+                );
+            }
+            for d in &dirs {
+                println!("{d}");
+            }
+            return Ok(());
+        }
+        ProjectDirsCmd::Add { dir } => {
+            let d = normalize(&dir)?;
+            if dirs.contains(&d) {
+                println!("Already added: {d}");
+                return Ok(());
+            }
+            println!("Added: {d}");
+            dirs.push(d);
+        }
+        ProjectDirsCmd::Remove { dir } => {
+            // The folder may be gone already: match it as typed as well as canonically.
+            let typed = dir
+                .to_string_lossy()
+                .trim_end_matches(['/', '\\'])
+                .to_owned();
+            let canon = normalize(&dir).ok();
+            let before = dirs.len();
+            dirs.retain(|d| *d != typed && Some(d) != canon.as_ref());
+            if dirs.len() == before {
+                println!("Not in the list: {}", dir.display());
+                return Ok(());
+            }
+            println!("Removed: {}", dir.display());
+        }
+    }
+    store.set_setting(project_logs::DIRS_KEY, &dirs)?;
+    println!("A running {} picks this up within a minute.", brand::NAME);
+    Ok(())
+}
+
+/// Per-project logs (Aider): poll the candidate files, process what changed.
+async fn poll_project_logs(state: server::Shared, import_days: u64) {
+    if !state
+        .adapters
+        .iter()
+        .any(|a| !a.project_log_names().is_empty())
+    {
+        return;
+    }
+    let mut poller = project_logs::Poller::new(Duration::from_secs(import_days * 86_400));
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let st = state.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let changed = poller.poll(&st.store, &st.adapters, |id| st.monitored(id));
+            (poller, changed)
+        })
+        .await;
+        let changed;
+        (poller, changed) = match res {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("project log poll failed: {e}");
+                return;
+            }
+        };
+        for (i, path) in changed {
+            if state.monitored(state.adapters[i].id()) {
+                process(&state, path).await;
+            }
+        }
+    }
 }
 
 /// Import recent OpenCode history from its database once, at startup (read-only).
@@ -376,6 +491,7 @@ async fn start(
         desktop_notify::setup(&dir, port);
     }
     tokio::spawn(watch_logs(state.clone(), import_days));
+    tokio::spawn(poll_project_logs(state.clone(), import_days));
 
     let url = format!("http://127.0.0.1:{port}");
     println!("{} is watching your agents: {url}", brand::NAME);

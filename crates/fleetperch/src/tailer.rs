@@ -50,11 +50,19 @@ pub fn scan(adapter: &dyn Adapter, max_age: Option<Duration>) -> Vec<PathBuf> {
     out
 }
 
-/// Which adapter owns a path (by root prefix and file pattern).
+/// Which adapter owns a path: by root prefix and file pattern, or by file name for agents that
+/// keep their log in each project folder.
 pub fn owner<'a>(adapters: &'a [Box<dyn Adapter>], path: &Path) -> Option<&'a dyn Adapter> {
     adapters
         .iter()
-        .find(|a| a.is_log_file(path) && a.log_roots().iter().any(|r| path.starts_with(r)))
+        .find(|a| {
+            a.is_log_file(path)
+                && (a.log_roots().iter().any(|r| path.starts_with(r))
+                    || path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| a.project_log_names().contains(&n)))
+        })
         .map(|b| b.as_ref())
 }
 
@@ -101,8 +109,10 @@ pub fn process_file(
         };
         let complete = &buf[..=last_nl];
         let mut batch = Batch::default();
-        for raw in complete.split(|&b| b == b'\n') {
-            if raw.is_empty() || raw.len() > MAX_LINE {
+        // Every line up to the last newline, blank ones included (they separate paragraphs in
+        // markdown logs; JSONL adapters skip them).
+        for raw in buf[..last_nl].split(|&b| b == b'\n') {
+            if raw.len() > MAX_LINE {
                 continue;
             }
             let Ok(line) = std::str::from_utf8(raw) else {
@@ -110,6 +120,7 @@ pub fn process_file(
             };
             batch.extend(adapter.parse_line(path, line.trim_end_matches('\r'), &mut ctx));
         }
+        batch.extend(adapter.end_of_read(path, &mut ctx));
         let new_offset = offset + complete.len() as u64;
         {
             let mut st = lock(store);
@@ -190,6 +201,52 @@ mod tests {
         for chunk in [1, 7, 64, 333] {
             assert_eq!(
                 tail_in_chunks(&bytes, chunk, &chunk.to_string()),
+                whole,
+                "chunk size {chunk}"
+            );
+        }
+    }
+
+    /// Aider's history lives in a project folder; tail it in pieces. Event ids match a whole
+    /// read, except the end-of-turn reports, which depend on when the writes paused.
+    fn tail_aider_in_chunks(bytes: &[u8], chunk: usize) -> Vec<String> {
+        use fleetperch_adapters::aider::{Aider, HISTORY_FILE};
+        // One path for every chunk size: the path is part of the session id.
+        let dir = std::env::temp_dir().join(format!("fp-tail-aider-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(HISTORY_FILE);
+        let mut out = std::fs::File::create(&file).unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Aider)];
+        assert!(owner(&adapters, &file).is_some(), "owned by file name");
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        let mut ids = Vec::new();
+        for piece in bytes.chunks(chunk) {
+            out.write_all(piece).unwrap();
+            out.flush().unwrap();
+            let got = process_file(&store, &Aider, &file).unwrap();
+            ids.extend(
+                got.events
+                    .into_iter()
+                    .filter(|e| e.kind != fleetperch_core::EventKind::Idle)
+                    .map(|e| e.id),
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        ids
+    }
+
+    #[test]
+    fn aider_chunked_tailing_equals_whole_file() {
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/aider/.aider.chat.history.md"),
+        )
+        .unwrap();
+        let whole = tail_aider_in_chunks(&bytes, bytes.len());
+        assert!(whole.len() > 12);
+        for chunk in [1, 5, 64, 300] {
+            assert_eq!(
+                tail_aider_in_chunks(&bytes, chunk),
                 whole,
                 "chunk size {chunk}"
             );

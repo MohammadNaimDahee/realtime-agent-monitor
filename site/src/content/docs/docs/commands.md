@@ -66,3 +66,13 @@ The Markdown file is a readable timeline: your prompts, the agent's answers, the
 In the dashboard, open a session and use **Export → Markdown** or **JSON**. Both come from `GET /api/sessions/<id>/export?format=md|json` on the local server.
 
 Secrets were masked before FleetPerch stored anything, so exports contain the masked values. Still read an export before you share it: it holds your prompts and code.
+
+## Add folders for Aider
+
+```sh
+fleetperch project-dirs add ~/code       # this folder and every folder directly inside it
+fleetperch project-dirs list
+fleetperch project-dirs remove ~/code
+```
+
+Aider keeps its chat history inside each repository. FleetPerch already looks in the folders of sessions it knows and their git roots; add a folder so it also finds repositories it has not seen yet. A running FleetPerch picks up the change within a minute. See [Monitor Aider](/docs/agents/aider/).

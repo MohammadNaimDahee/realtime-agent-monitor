@@ -955,6 +955,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Distinct working folders of recorded sessions, most recently active first.
+    pub fn session_cwds(&self, limit: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT cwd FROM sessions WHERE cwd IS NOT NULL AND cwd != ''
+             GROUP BY cwd ORDER BY MAX(last_event_at) DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     // ---- tailer state ----
 
     pub fn tail_state(&self, path: &str) -> Result<Option<(u64, Value)>> {

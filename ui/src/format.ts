@@ -1,13 +1,15 @@
 import type { EventKind, Session, SessionStatus, Severity } from "./types";
 
 /** Fixed categorical order (validated for color-vision deficiency): stacks always render in it. */
-export const AGENT_ORDER = ["copilot", "claude-code", "codex", "opencode"];
+export const AGENT_ORDER = ["copilot", "claude-code", "codex", "opencode", "cursor", "aider"];
 
 const AGENTS: Record<string, { name: string; short: string }> = {
   "claude-code": { name: "Claude Code", short: "CC" },
   codex: { name: "Codex CLI", short: "CX" },
   opencode: { name: "OpenCode", short: "OC" },
   copilot: { name: "GitHub Copilot", short: "GH" },
+  cursor: { name: "Cursor", short: "CU" },
+  aider: { name: "Aider", short: "AI" },
 };
 
 export const agentColor = (id: string) => (AGENTS[id] ? `var(--agent-${id})` : "var(--agent-other)");

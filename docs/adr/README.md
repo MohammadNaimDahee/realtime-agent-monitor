@@ -13,3 +13,4 @@ the next number and mark the old one "Superseded by NNNN".
 | [0005](0005-macos-notifications-via-osascript.md) | macOS desktop notifications through osascript | Accepted |
 | [0006](0006-opt-in-remote-notification-channels.md) | Opt-in remote notification channels | Accepted |
 | [0007](0007-opencode-plugin-and-readonly-db-import.md) | OpenCode through a plugin plus a read-only database import | Accepted |
+| [0008](0008-cursor-observe-only-hooks-and-aider-project-logs.md) | Cursor through observe-only hooks; Aider through per-project history files | Accepted |

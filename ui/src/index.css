@@ -63,6 +63,9 @@
   --agent-claude-code: #e76624;
   --agent-codex: #00a888;
   --agent-opencode: #9887ef;
+  /* Not yet CVD-validated with the four above. */
+  --agent-cursor: #d55d9e;
+  --agent-aider: #8fb339;
   --agent-other: #7b8494;
   --seq: #338ced;
   --glow: radial-gradient(1200px 500px at 15% -10%, rgb(75 147 242 / 0.09), transparent 60%),
@@ -97,6 +100,8 @@
   --agent-claude-code: #f47230;
   --agent-codex: #00b894;
   --agent-opencode: #6a4ce2;
+  --agent-cursor: #c0407f;
+  --agent-aider: #5d7f12;
   --agent-other: #8a919e;
   --seq: #257de0;
   --glow: radial-gradient(1200px 500px at 15% -10%, rgb(35 112 205 / 0.06), transparent 60%);

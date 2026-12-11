@@ -2,6 +2,7 @@
 //! Edits are merged (never overwrite), backed up, atomic, idempotent and fully reversible.
 
 pub mod copilot;
+pub mod cursor;
 
 use anyhow::{Context, Result};
 use fleetperch_core::brand;
@@ -234,7 +235,19 @@ fn write_atomic(path: &Path, value: &Value) -> Result<()> {
     }
     if path.exists() {
         let stamp = chrono_stamp();
-        let backup = path.with_extension(format!("json.{}-backup-{stamp}", brand::BIN));
+        // Never overwrite an earlier backup (an `init` and `uninstall` in the same second
+        // would otherwise lose the copy of the original file).
+        let backup = (0..)
+            .map(|n| {
+                let suffix = if n == 0 {
+                    String::new()
+                } else {
+                    format!("-{n}")
+                };
+                path.with_extension(format!("json.{}-backup-{stamp}{suffix}", brand::BIN))
+            })
+            .find(|p| !p.exists())
+            .context("no free backup file name")?;
         std::fs::copy(path, &backup)
             .with_context(|| format!("backing up to {}", backup.display()))?;
         println!("Backup: {}", backup.display());
@@ -271,8 +284,11 @@ pub fn install(yes: bool) -> Result<()> {
             a.display_name()
         );
     }
-    println!("Session logs (Claude Code, Codex, Copilot CLI) and OpenCode's history are read automatically. Hooks and plugins add");
-    println!("real-time attention signals; each change below is shown and asked for first.\n");
+    println!("Session logs (Claude Code, Codex, Copilot CLI, Aider) and OpenCode's history are read automatically.");
+    println!(
+        "Hooks and plugins add real-time signals (Cursor is seen through hooks only); each change"
+    );
+    println!("below is shown and asked for first.\n");
     // Each agent's setup is independent: a problem with one must not stop the other.
     note_dev_build();
     let claude = install_claude(yes);
@@ -280,7 +296,9 @@ pub fn install(yes: bool) -> Result<()> {
     let copilot = copilot::install(yes);
     println!();
     let opencode = crate::opencode_plugin::install(yes);
-    claude.and(copilot).and(opencode)
+    println!();
+    let cursor = cursor::install(yes);
+    claude.and(copilot).and(opencode).and(cursor)
 }
 
 fn install_claude(yes: bool) -> Result<()> {
@@ -351,7 +369,8 @@ pub fn check() -> Result<()> {
     let claude = check_claude();
     let copilot = copilot::check();
     let opencode = crate::opencode_plugin::check();
-    claude.and(copilot).and(opencode)
+    let cursor = cursor::check();
+    claude.and(copilot).and(opencode).and(cursor)
 }
 
 fn check_claude() -> Result<()> {
@@ -392,7 +411,8 @@ pub fn uninstall(yes: bool) -> Result<()> {
     let claude = uninstall_claude(yes);
     let copilot = copilot::uninstall(yes);
     let opencode = crate::opencode_plugin::uninstall(yes);
-    claude.and(copilot).and(opencode)
+    let cursor = cursor::uninstall(yes);
+    claude.and(copilot).and(opencode).and(cursor)
 }
 
 fn uninstall_claude(yes: bool) -> Result<()> {
