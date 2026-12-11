@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Loader2, MessageCircleQuestion, Send, Terminal } from "lucide-react";
+import { Check, Copy, Loader2, MessageCircleQuestion, Send, Terminal } from "lucide-react";
 import { cx } from "./ui";
 
 /** A question an agent asked, in the shape the adapters normalize to. */
@@ -38,10 +38,9 @@ export function readQuestions(v: unknown): AgentQuestion[] {
 /** Where the user answers a question the dashboard can't answer for this agent. */
 function answerHint(agent: string, blocking: boolean): string {
   const name = agent === "codex" ? "Codex" : agent === "claude-code" ? "Claude Code" : "the agent";
-  if (!blocking) return `Answer in ${name}: type your answer as your next message there.`;
-  return agent === "claude-code"
-    ? "Answer in Claude Code's terminal. To answer here instead, turn on “Answer from the dashboard” in Settings."
-    : `Answer in ${name}'s terminal. ${name} doesn't let other apps answer its questions.`;
+  if (agent === "claude-code") return "Answer in Claude Code's terminal. To answer here instead, turn on “Answer from the dashboard” in Settings.";
+  const how = blocking ? `choose it in ${name}'s terminal` : `type it as your next message to ${name}`;
+  return `${name} doesn't let other apps answer its questions, so ${how}. Click an option to copy it.`;
 }
 
 /** Read-only view of an agent's questions with their options. */
@@ -53,12 +52,18 @@ export function QuestionList({ questions, agent, blocking = true }: { questions:
           <QuestionHead q={q} />
           {q.options.length > 0 && (
             <ul className="mt-2 space-y-1">
-              {q.options.map((o, j) => (
-                <li key={j} className="rounded-md bg-sunken px-2.5 py-1.5 text-xs ring-1 ring-line">
-                  <span className="font-medium text-fg">{o.label}</span>
-                  {o.description && <span className="text-fg-3"> · {o.description}</span>}
-                </li>
-              ))}
+              {q.options.map((o, j) =>
+                agent === "claude-code" ? (
+                  <li key={j} className="rounded-md bg-sunken px-2.5 py-1.5 text-xs ring-1 ring-line">
+                    <span className="font-medium text-fg">{o.label}</span>
+                    {o.description && <span className="text-fg-3"> · {o.description}</span>}
+                  </li>
+                ) : (
+                  <li key={j}>
+                    <CopyOption label={o.label} description={o.description} />
+                  </li>
+                ),
+              )}
             </ul>
           )}
         </div>
@@ -68,6 +73,34 @@ export function QuestionList({ questions, agent, blocking = true }: { questions:
         {answerHint(agent, blocking)}
       </p>
     </div>
+  );
+}
+
+/** An option the user can copy, to paste as the answer in the agent's terminal. */
+function CopyOption({ label, description }: { label: string; description?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      title="Copy this answer"
+      onClick={(e) => {
+        e.stopPropagation();
+        void navigator.clipboard?.writeText(label).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+      className="group flex w-full items-center gap-2 rounded-md bg-sunken px-2.5 py-1.5 text-left text-xs ring-1 ring-line transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="font-medium text-fg">{label}</span>
+        {description && <span className="text-fg-3"> · {description}</span>}
+      </span>
+      <span className={cx("flex shrink-0 items-center gap-1 text-[11px]", copied ? "text-good-fg" : "text-fg-3 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100")}>
+        {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+        {copied ? "Copied" : "Copy"}
+      </span>
+    </button>
   );
 }
 
