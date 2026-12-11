@@ -8,6 +8,7 @@ mod init;
 mod paths;
 mod server;
 mod tailer;
+mod tui;
 mod ui;
 mod update;
 
@@ -84,6 +85,8 @@ enum Command {
     },
     /// Show whether the monitor is running and which agents are detected.
     Status,
+    /// Terminal dashboard for the running monitor.
+    Tui,
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
     Hook { agent: String },
@@ -169,6 +172,7 @@ fn main() -> Result<()> {
         Command::Update { check, yes } => update::run(cli.data_dir.as_ref(), check, yes),
         Command::Uninstall { yes } => init::uninstall(yes),
         Command::Status => status(cli.data_dir),
+        Command::Tui => tui::run(cli.data_dir.as_ref()),
         Command::Hook { .. } => unreachable!(),
     }
 }

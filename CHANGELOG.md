@@ -2,6 +2,13 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **`fleetperch tui`: a terminal dashboard.** Live sessions, the attention inbox (resolve with `r`, dismiss with `d`) and the timeline of the session you open, with commands and their exit codes. Keyboard-driven, with `/` to filter.
+- **Desktop app (preview)** in `desktop/`: the dashboard in its own window, with a tray icon to open it, pause notifications or quit. Build it yourself for now; see `desktop/README.md`.
+
 ## 0.2.1 - 2026-12-11
 
 Run `fleetperch init` after updating: it adds one Claude Code hook for questions.
