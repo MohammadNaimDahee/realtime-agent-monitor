@@ -1,7 +1,7 @@
 //! Fixture-driven adapter tests: parse the anonymized sample logs and check the normalized output,
 //! idempotency through the store, and that chunked reading equals whole reading.
 
-use fleetperch_adapters::{claude_code::ClaudeCode, codex::Codex, Adapter};
+use fleetperch_adapters::{claude_code::ClaudeCode, codex::Codex, copilot::Copilot, Adapter};
 use fleetperch_core::store::Store;
 use fleetperch_core::{Batch, EventKind};
 use serde_json::Value;
@@ -235,4 +235,188 @@ fn claude_question_hooks_map_to_one_event() {
     assert_eq!(pre.events[0].kind, EventKind::PermissionRequest);
     assert_eq!(pre.events[0].summary, "Asks: Which DB? (Postgres / SQLite)");
     assert_eq!(pre.events[0].payload["questions"][0]["header"], "DB");
+}
+
+const COPILOT_SID: &str = "33333333-3333-4333-8333-333333333333";
+
+fn copilot() -> (Copilot, PathBuf) {
+    let root = fixture("copilot/session-state");
+    let path = root.join(COPILOT_SID).join("events.jsonl");
+    (Copilot { root: Some(root) }, path)
+}
+
+#[test]
+fn copilot_session_log() {
+    let (a, path) = copilot();
+    assert!(a.is_log_file(&path));
+    let b = parse_file(&a, &path);
+    use EventKind::*;
+    assert_eq!(
+        kinds(&b),
+        vec![
+            SessionStart,
+            Prompt,
+            Thinking,
+            Usage,
+            CommandExec,
+            PermissionRequest,
+            ToolResult,
+            ToolResult,
+            FileEdit,
+            ToolResult,
+            FileEdit,
+            ToolResult,
+            McpCall,
+            ToolResult,
+            PermissionRequest,
+            ToolResult,
+            SubagentStart,
+            AssistantMessage,
+            Usage,
+            SubagentStop,
+            ToolResult,
+            CommandExec,
+            ToolResult,
+            Error,
+            AssistantMessage,
+            Usage,
+            Usage,
+            SessionEnd,
+        ]
+    );
+    assert!(b.events.iter().all(|e| e.session_id == COPILOT_SID));
+    assert!(b.events.iter().all(|e| e.agent == "copilot"));
+
+    let cmd = &b.events[4];
+    assert_eq!(cmd.payload["command"], "npm test -- cart");
+    assert_eq!(cmd.id, format!("cp:{COPILOT_SID}:tool:call_test"));
+    let perm = &b.events[5];
+    assert_eq!(perm.summary, "Wants to run npm test -- cart");
+    assert_eq!(perm.payload["command"], "npm test -- cart");
+    assert_eq!(b.events[6].parent_id.as_deref(), Some(perm.id.as_str()));
+    let result = &b.events[7];
+    assert_eq!(result.parent_id.as_deref(), Some(cmd.id.as_str()));
+    assert_eq!(result.payload["exit_code"], 1);
+
+    let edit = &b.events[8];
+    assert_eq!(edit.payload["path"], "/work/shop/src/cart.js");
+    assert_eq!(edit.payload["edits"][0]["new_string"], "return sum(items);");
+    assert_eq!(b.events[10].payload["create"], true);
+    assert_eq!(b.events[12].summary, "github · list_issues");
+
+    let ask = &b.events[14];
+    assert_eq!(ask.summary, "Asks: Which total format? (Inline / Stacked)");
+    assert_eq!(ask.payload["blocking"], true);
+    assert_eq!(b.events[15].summary, "Question answered");
+    assert_eq!(b.events[15].parent_id.as_deref(), Some(ask.id.as_str()));
+
+    let sub_msg = &b.events[17];
+    assert_eq!(sub_msg.payload["sidechain"], true);
+    assert_eq!(b.events[19].summary, "Explore finished");
+
+    // Output counted per message (40 + 30 + 120); shutdown adds input/cache and the rest.
+    let usage: Vec<&Value> = b
+        .events
+        .iter()
+        .filter(|e| e.kind == Usage)
+        .map(|e| &e.payload)
+        .collect();
+    assert_eq!(usage[0]["output"], 40);
+    let last = usage.last().unwrap();
+    assert_eq!(last["input"], 4000);
+    assert_eq!(last["output"], 40, "230 total minus 190 already counted");
+    assert_eq!(last["cache_read"], 6000);
+    assert_eq!(last["context"], 15000);
+    assert_eq!(last["model"], "claude-sonnet-5");
+
+    let first = |f: fn(&fleetperch_core::SessionPatch) -> Option<String>| {
+        b.sessions.iter().filter_map(f).next()
+    };
+    assert_eq!(
+        first(|s| s.git_branch.clone()).as_deref(),
+        Some("feature/cart")
+    );
+    assert_eq!(first(|s| s.cwd.clone()).as_deref(), Some("/work/shop"));
+    assert_eq!(
+        first(|s| s.agent_version.clone()).as_deref(),
+        Some("1.0.125")
+    );
+    assert_eq!(
+        first(|s| s.title.clone()).as_deref(),
+        Some("Add a cart total and run the tests")
+    );
+}
+
+#[test]
+fn copilot_reingest_is_noop_and_rules_fire() {
+    let (a, path) = copilot();
+    let b = parse_file(&a, &path);
+    let mut store = Store::open_in_memory().unwrap();
+    let now = fleetperch_core::parse_ts("2026-12-11T10:00:21.000Z").unwrap();
+    let first = store.ingest(b.clone(), now).unwrap();
+    assert!(first
+        .attention
+        .iter()
+        .any(|x| x.rule_id == "risky.force-push"));
+    assert!(first
+        .attention
+        .iter()
+        .any(|x| x.rule_id == fleetperch_core::question::QUESTION_RULE));
+    let second = store.ingest(b, now).unwrap();
+    assert!(second.events.is_empty());
+    let s = store.session(COPILOT_SID).unwrap().unwrap();
+    assert_eq!(s.agent, "copilot");
+    assert_eq!(s.tokens_out, 230);
+    assert_eq!(s.cache_read, 6000);
+    assert_eq!(s.status, fleetperch_core::SessionStatus::Ended);
+}
+
+#[test]
+fn copilot_hooks() {
+    let (a, _) = copilot();
+    let hook = |event: &str, extra: Value| {
+        let mut p = serde_json::json!({ "sessionId": "s1", "timestamp": 1_000, "cwd": "/w",
+            "hook_event_name": event });
+        if let (Some(o), Some(x)) = (p.as_object_mut(), extra.as_object()) {
+            o.extend(x.clone());
+        }
+        a.handle_hook(&p, 5_000)
+    };
+    let stop = hook("agentStop", serde_json::json!({ "stopReason": "end_turn" }));
+    assert_eq!(kinds(&stop), vec![EventKind::Idle]);
+    assert_eq!(stop.events[0].ts, 1_000, "uses Copilot's timestamp");
+    assert_eq!(
+        stop.events[0].id,
+        hook("agentStop", serde_json::json!({})).events[0].id,
+        "deterministic"
+    );
+
+    // The permission prompt itself comes from the session log; the hook marks "waiting".
+    let perm = hook(
+        "Notification",
+        serde_json::json!({ "notification_type": "permission_prompt", "message": "Run npm?" }),
+    );
+    assert!(perm.events.is_empty());
+    assert_eq!(
+        perm.sessions[0].status,
+        Some(fleetperch_core::SessionStatus::Waiting)
+    );
+    let ask = hook(
+        "Notification",
+        serde_json::json!({ "notification_type": "elicitation_dialog", "message": "Pick one" }),
+    );
+    assert_eq!(kinds(&ask), vec![EventKind::PermissionRequest]);
+    let bg = hook(
+        "Notification",
+        serde_json::json!({ "notification_type": "agent_idle", "message": "bg" }),
+    );
+    assert!(bg.events.is_empty());
+
+    let end = hook("sessionEnd", serde_json::json!({ "reason": "user_exit" }));
+    assert!(end.events.is_empty(), "the log records the end");
+    assert_eq!(
+        end.sessions[0].status,
+        Some(fleetperch_core::SessionStatus::Ended)
+    );
+    assert!(a.handle_hook(&serde_json::json!({}), 1).is_empty());
 }

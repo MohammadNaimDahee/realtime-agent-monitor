@@ -933,6 +933,7 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
     let mut batch: Batch = adapter.handle_hook(&payload, now);
     let sid = payload
         .get("session_id")
+        .or_else(|| payload.get("sessionId"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
@@ -970,7 +971,10 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
     st.publish(out);
 
     let prefs = st.approval_prefs();
-    let holdable = approvals::answerable(&payload) || approvals::answerable_question(&payload);
+    // Only Claude Code's prompts can be answered from the dashboard (the decision is written in
+    // its hook output format); other agents' prompts are shown, never held.
+    let holdable = adapter.id() == fleetperch_adapters::claude_code::ID
+        && (approvals::answerable(&payload) || approvals::answerable_question(&payload));
     let (Some(id), true, true) = (prompt_id, prefs.enabled, holdable) else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };

@@ -96,14 +96,19 @@ enum Command {
     Export(export::ExportArgs),
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
-    Hook { agent: String },
+    Hook {
+        agent: String,
+        /// The hook event, for agents whose payloads don't name it (GitHub Copilot CLI).
+        #[arg(long)]
+        event: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Command::Hook { agent } = &cli.cmd {
+    if let Command::Hook { agent, event } = &cli.cmd {
         // Hot path: no logging setup, no runtime.
-        hook::run(agent, cli.data_dir.as_ref());
+        hook::run(agent, event.as_deref(), cli.data_dir.as_ref());
         return Ok(());
     }
     tracing_subscriber::fmt()

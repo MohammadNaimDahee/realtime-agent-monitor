@@ -19,7 +19,7 @@ FleetPerch (one word, sometimes written "Fleet Perch"; also known as Realtime Ag
 
 Everything stays on your machine. FleetPerch runs a small local daemon bound to `127.0.0.1`, stores data in SQLite under `~/.fleetperch`, **redacts secrets before anything is stored**, and sends no telemetry.
 
-> **Status: early development (v0.2).** Claude Code and Codex CLI work end to end: a live timeline, an attention inbox, search and token usage. OpenCode and GitHub Copilot CLI are next. Watch or star the repo to follow along.
+> **Status: early development (v0.2).** Claude Code, Codex CLI and GitHub Copilot CLI work end to end: a live timeline, an attention inbox, search and token usage. OpenCode is next. Watch or star the repo to follow along.
 
 ## Screenshots
 
@@ -50,8 +50,8 @@ All screenshots use generated demo data (`scripts/demo/generate.py`), not real s
 |---|---|---|
 | Claude Code | Session transcripts + hooks | Working |
 | Codex CLI | Session rollout files | Working |
+| GitHub Copilot CLI | Session state (`~/.copilot/session-state`) + hooks | Working |
 | OpenCode | Plugin / event stream | Planned (v1) |
-| GitHub Copilot CLI | Hooks + session state | Planned (v1) |
 | Gemini CLI, Cursor, Aider, any OpenTelemetry agent | Hooks / logs / OTLP | Planned |
 
 ## How it works
@@ -82,7 +82,7 @@ Then:
 
 ```sh
 fleetperch start -d   # runs in the background: http://127.0.0.1:7420
-fleetperch init       # optional: Claude Code hooks (instant alerts, dashboard approvals)
+fleetperch init       # optional: Claude Code and Copilot CLI hooks (instant alerts; dashboard approvals for Claude Code)
 fleetperch update     # later: install the newest release
 ```
 
@@ -95,7 +95,7 @@ Requirements: Rust (stable), Node 22+ and pnpm.
 ```sh
 pnpm -C ui install && pnpm -C ui build    # build the dashboard (embedded into the binary)
 cargo run --release -p fleetperch -- start  # opens http://127.0.0.1:7420
-cargo run --release -p fleetperch -- init   # optional: Claude Code hooks (instant alerts, dashboard approvals)
+cargo run --release -p fleetperch -- init   # optional: Claude Code and Copilot CLI hooks (instant alerts; dashboard approvals for Claude Code)
 ```
 
 To try the dashboard without your own sessions, generate demo logs:

@@ -6,6 +6,7 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 
 ### Added
 
+- **GitHub Copilot CLI support.** Sessions under `~/.copilot/session-state/` show up live: prompts, replies, shell commands with exit codes, file edits, MCP calls, subagents, permission prompts, questions and token usage. `fleetperch init` can add optional hooks (in their own file, `~/.copilot/hooks/fleetperch.json`) for instant "finished" and "waiting" alerts; `fleetperch uninstall` removes them.
 - `fleetperch service install|uninstall|status`: start FleetPerch at login (launchd, systemd user unit or XDG autostart, Windows Run key). Asks first.
 - `fleetperch doctor`: read-only setup check with a fix for each problem.
 - `fleetperch export <session-id>`: a session as Markdown or JSON. Also an Export button in the session view.
