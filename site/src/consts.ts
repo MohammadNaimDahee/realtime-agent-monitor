@@ -6,7 +6,7 @@
 export const NAME = 'FleetPerch';
 export const BIN = 'fleetperch';
 /** Other spellings people search for; declared as alternateName so search engines connect them. */
-export const ALT_NAMES = ['Fleet Perch'];
+export const ALT_NAMES = ['Fleet Perch', 'Realtime Agent Monitor', 'realtime-agent-monitor'];
 export const REPO_URL = 'https://github.com/MohammadNaimDahee/realtime-agent-monitor';
 export const LICENSE = 'MIT';
 export const DEFAULT_PORT = 7420;
@@ -20,7 +20,7 @@ export const TAGLINE =
 
 /** Meta description for the landing page (<= 155 characters). */
 export const HOME_DESCRIPTION =
-  'Open-source, local-first real-time monitor for AI coding agents. See what Claude Code and Codex CLI do and what needs you. Runs on 127.0.0.1, no telemetry.';
+  'FleetPerch is an open-source, local-first realtime agent monitor for AI coding agents: see what Claude Code and Codex do and what needs you. No telemetry.';
 
 export const OG_IMAGE = '/og.png';
 export const OG_IMAGE_ALT = `${NAME} dashboard: live AI coding agent sessions, activity chart and an attention inbox`;
