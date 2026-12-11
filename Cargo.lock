@@ -657,6 +657,7 @@ dependencies = [
  "mime_guess",
  "notify",
  "notify-rust",
+ "reqwest",
  "rust-embed",
  "serde",
  "serde_json",

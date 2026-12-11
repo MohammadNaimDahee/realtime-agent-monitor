@@ -1579,6 +1579,57 @@ mod tests {
     }
 
     #[test]
+    fn two_live_sessions_editing_one_file_raise_a_warning() {
+        let mut st = Store::open_in_memory().unwrap();
+        let now = 1_000_000_000;
+        let edit = |id: &str, session: &str, agent: &str, ts: i64| {
+            Event::new(
+                id,
+                session,
+                agent,
+                ts,
+                EventKind::FileEdit,
+                "Edit /repo/a.rs",
+                json!({ "tool": "Edit", "path": "/repo/a.rs" }),
+            )
+        };
+        let batch = |events| Batch {
+            sessions: vec![],
+            events,
+        };
+        let first = st
+            .ingest(
+                batch(vec![edit("e1", "s1", "claude_code", now - 60_000)]),
+                now,
+            )
+            .unwrap();
+        assert!(first.attention.is_empty());
+        let second = st
+            .ingest(batch(vec![edit("e2", "s2", "codex", now)]), now)
+            .unwrap();
+        let hit: Vec<_> = second
+            .attention
+            .iter()
+            .filter(|a| a.rule_id == crate::rules::FILE_CONFLICT_RULE)
+            .collect();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].severity, Severity::Warn);
+        assert_eq!(hit[0].session_id, "s2");
+        // Re-reading the same events (a restart, or hook + log) adds nothing.
+        let again = st
+            .ingest(batch(vec![edit("e2", "s2", "codex", now)]), now)
+            .unwrap();
+        assert!(again.attention.is_empty());
+        let open = st.attention(Some(AttentionStatus::Open), 100).unwrap();
+        assert_eq!(
+            open.iter()
+                .filter(|a| a.rule_id == crate::rules::FILE_CONFLICT_RULE)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn settings_round_trip_and_survive_bad_json() {
         let mut st = Store::open_in_memory().unwrap();
         assert_eq!(st.setting::<serde_json::Value>("k").unwrap(), None);

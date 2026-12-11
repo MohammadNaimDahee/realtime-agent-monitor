@@ -27,12 +27,41 @@ struct CommandRule {
 const LOOP_WINDOW: usize = 10;
 const LOOP_THRESHOLD: usize = 4;
 
+/// Rule id of "two sessions edited the same file".
+pub const FILE_CONFLICT_RULE: &str = "conflict.same-file";
+/// Edits of one file by two sessions this close together (event time) are a conflict.
+pub const FILE_CONFLICT_WINDOW_MS: i64 = 10 * 60 * 1000;
+/// Sessions remembered per file (the most recent ones).
+const CONFLICT_SESSIONS_PER_FILE: usize = 8;
+/// Conflicting files reported per event, at most.
+const CONFLICT_HITS_PER_EVENT: usize = 3;
+/// Forget stale files every this many edits, so memory stays bounded on long runs.
+const CONFLICT_SWEEP_EVERY: u32 = 512;
+
+/// A session's latest edit of one file.
+#[derive(Debug, Clone)]
+struct RecentEdit {
+    session_id: String,
+    agent: String,
+    ts: i64,
+}
+
+/// Remembers who edited which absolute path lately, to spot sessions working on the same file.
+#[derive(Debug, Default)]
+struct ConflictTracker {
+    edits: HashMap<String, Vec<RecentEdit>>,
+    /// Last time a (path, session, session) overlap was raised, so it is raised once per window.
+    raised: HashMap<(String, String, String), i64>,
+    since_sweep: u32,
+}
+
 pub struct RulesEngine {
     command_rules: Vec<CommandRule>,
     secret_path: Regex,
     secret_ok: Regex,
     /// Per-session recent action fingerprints for loop detection.
     recent: HashMap<String, VecDeque<u64>>,
+    conflicts: ConflictTracker,
 }
 
 impl Default for RulesEngine {
@@ -133,6 +162,7 @@ impl RulesEngine {
             secret_ok: Regex::new(r"\.env\.(?:example|sample|template|dist|defaults)\b|\.pub\b")
                 .expect("valid regex"),
             recent: HashMap::new(),
+            conflicts: ConflictTracker::default(),
         }
     }
 
@@ -204,6 +234,9 @@ impl RulesEngine {
                 hits.push(hit);
             }
         }
+        if ev.kind == EventKind::FileEdit {
+            hits.extend(self.conflicts.check(ev));
+        }
         hits
     }
 
@@ -223,6 +256,109 @@ impl RulesEngine {
             auto_resolve: false,
         })
     }
+}
+
+impl ConflictTracker {
+    /// Record this edit; report other sessions that edited the same file within the window.
+    fn check(&mut self, ev: &Event) -> Vec<RuleHit> {
+        let mut hits = Vec::new();
+        for path in edited_paths(ev) {
+            let edits = self.edits.entry(path.clone()).or_default();
+            edits.retain(|e| e.ts + FILE_CONFLICT_WINDOW_MS >= ev.ts);
+            for other in edits.iter() {
+                if other.session_id == ev.session_id
+                    || (ev.ts - other.ts).abs() > FILE_CONFLICT_WINDOW_MS
+                    || hits.len() >= CONFLICT_HITS_PER_EVENT
+                {
+                    continue;
+                }
+                let (a, b) = if other.session_id < ev.session_id {
+                    (&other.session_id, &ev.session_id)
+                } else {
+                    (&ev.session_id, &other.session_id)
+                };
+                let key = (path.clone(), a.clone(), b.clone());
+                if self
+                    .raised
+                    .get(&key)
+                    .is_some_and(|&t| (ev.ts - t).abs() < FILE_CONFLICT_WINDOW_MS)
+                {
+                    continue;
+                }
+                self.raised.insert(key, ev.ts);
+                hits.push(conflict_hit(&path, ev, other));
+            }
+            match edits.iter_mut().find(|e| e.session_id == ev.session_id) {
+                Some(e) => e.ts = e.ts.max(ev.ts),
+                None => edits.push(RecentEdit {
+                    session_id: ev.session_id.clone(),
+                    agent: ev.agent.clone(),
+                    ts: ev.ts,
+                }),
+            }
+            if edits.len() > CONFLICT_SESSIONS_PER_FILE {
+                edits.sort_by_key(|e| std::cmp::Reverse(e.ts));
+                edits.truncate(CONFLICT_SESSIONS_PER_FILE);
+            }
+        }
+        self.since_sweep += 1;
+        if self.since_sweep >= CONFLICT_SWEEP_EVERY {
+            self.since_sweep = 0;
+            let cutoff = ev.ts - FILE_CONFLICT_WINDOW_MS;
+            self.edits.retain(|_, v| {
+                v.retain(|e| e.ts >= cutoff);
+                !v.is_empty()
+            });
+            self.raised.retain(|_, t| *t >= cutoff);
+        }
+        hits
+    }
+}
+
+fn conflict_hit(path: &str, ev: &Event, other: &RecentEdit) -> RuleHit {
+    let mins = (ev.ts - other.ts).abs() / 60_000;
+    let when = if mins == 0 {
+        "less than a minute apart".to_owned()
+    } else {
+        format!("{mins} min apart")
+    };
+    RuleHit {
+        rule_id: FILE_CONFLICT_RULE,
+        severity: Severity::Warn,
+        title: "Two sessions edited the same file".into(),
+        detail: crate::truncate_chars(
+            &format!(
+                "{path}: edited by {} session {} and {} session {}, {when}. Their changes may overwrite each other.",
+                ev.agent,
+                short_id(&ev.session_id),
+                other.agent,
+                short_id(&other.session_id),
+            ),
+            600,
+        ),
+        auto_resolve: false,
+    }
+}
+
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// Absolute paths a file-edit event changed (relative ones can't be compared across sessions).
+fn edited_paths(ev: &Event) -> Vec<String> {
+    let p = &ev.payload;
+    let mut out: Vec<String> = Vec::new();
+    let files = p.get("files").and_then(Value::as_array);
+    let candidates = std::iter::once(p.get("path"))
+        .chain(files.into_iter().flatten().map(|f| f.get("path")))
+        .filter_map(|v| v.and_then(Value::as_str));
+    for path in candidates {
+        let absolute = path.starts_with('/') || std::path::Path::new(path).is_absolute();
+        if absolute && !out.iter().any(|x| x == path) {
+            out.push(path.to_owned());
+        }
+    }
+    out
 }
 
 /// A question for the user (high, so it notifies). One the agent posted without blocking on it
@@ -454,6 +590,110 @@ mod tests {
             .evaluate(&read("/repo/src/env.rs"))
             .iter()
             .any(|h| h.rule_id == "secrets.access"));
+    }
+
+    fn edit(id: &str, session: &str, agent: &str, ts: i64, path: &str) -> Event {
+        Event::new(
+            id,
+            session,
+            agent,
+            ts,
+            EventKind::FileEdit,
+            format!("Edit {path}"),
+            json!({ "tool": "Edit", "path": path }),
+        )
+    }
+
+    fn conflicts(e: &mut RulesEngine, ev: &Event) -> Vec<RuleHit> {
+        e.evaluate(ev)
+            .into_iter()
+            .filter(|h| h.rule_id == FILE_CONFLICT_RULE)
+            .collect()
+    }
+
+    #[test]
+    fn two_sessions_editing_one_file_conflict_once() {
+        let mut e = RulesEngine::new();
+        let min = 60_000;
+        assert!(conflicts(
+            &mut e,
+            &edit("1", "sess-aaaa1111", "claude_code", 0, "/repo/src/a.rs")
+        )
+        .is_empty());
+        // The same session again: no conflict.
+        assert!(conflicts(
+            &mut e,
+            &edit("2", "sess-aaaa1111", "claude_code", min, "/repo/src/a.rs")
+        )
+        .is_empty());
+        // Another session (another agent) 3 minutes later: conflict naming both.
+        let hits = conflicts(
+            &mut e,
+            &edit("3", "sess-bbbb2222", "codex", 4 * min, "/repo/src/a.rs"),
+        );
+        assert_eq!(hits.len(), 1);
+        let h = &hits[0];
+        assert_eq!(h.severity, Severity::Warn);
+        assert!(h.detail.starts_with("/repo/src/a.rs: edited by codex"));
+        assert!(
+            h.detail.contains("codex session sess-bbb")
+                && h.detail.contains("claude_code session sess-aaa")
+        );
+        assert!(h.detail.contains("3 min apart"));
+        // Further edits by either one within the window don't raise it again.
+        assert!(conflicts(
+            &mut e,
+            &edit(
+                "4",
+                "sess-aaaa1111",
+                "claude_code",
+                5 * min,
+                "/repo/src/a.rs"
+            )
+        )
+        .is_empty());
+        assert!(conflicts(
+            &mut e,
+            &edit("5", "sess-bbbb2222", "codex", 6 * min, "/repo/src/a.rs")
+        )
+        .is_empty());
+        // A different file is independent.
+        assert!(conflicts(
+            &mut e,
+            &edit("6", "sess-cccc3333", "codex", 6 * min, "/repo/src/b.rs")
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn edits_far_apart_or_relative_do_not_conflict() {
+        let mut e = RulesEngine::new();
+        conflicts(&mut e, &edit("1", "s1", "a", 0, "/repo/x.rs"));
+        assert!(conflicts(
+            &mut e,
+            &edit("2", "s2", "a", FILE_CONFLICT_WINDOW_MS + 1, "/repo/x.rs")
+        )
+        .is_empty());
+        conflicts(&mut e, &edit("3", "s1", "a", 0, "src/x.rs"));
+        assert!(conflicts(&mut e, &edit("4", "s2", "a", 1, "src/x.rs")).is_empty());
+    }
+
+    #[test]
+    fn multi_file_edits_are_checked_per_file() {
+        let mut e = RulesEngine::new();
+        conflicts(&mut e, &edit("1", "s1", "claude_code", 0, "/repo/b.rs"));
+        let codex = Event::new(
+            "2",
+            "s2",
+            "codex",
+            1000,
+            EventKind::FileEdit,
+            "Edit 2 files",
+            json!({ "path": "/repo/a.rs", "files": [{ "path": "/repo/a.rs" }, { "path": "/repo/b.rs" }] }),
+        );
+        let hits = conflicts(&mut e, &codex);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].detail.starts_with("/repo/b.rs"));
     }
 
     #[test]
