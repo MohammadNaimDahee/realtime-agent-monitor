@@ -56,6 +56,7 @@ export default defineConfig({
             { label: 'Subagents', link: '/docs/subagents/' },
             { label: 'Choosing what to monitor', link: '/docs/choosing-what-to-monitor/' },
             { label: 'Terminal dashboard (TUI)', link: '/docs/terminal-dashboard/' },
+            { label: 'OpenTelemetry (OTLP)', link: '/docs/opentelemetry/' },
           ],
         },
         {

@@ -19,6 +19,8 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 - **Replay** tab on every session: step through it with play/pause, 1×/4×/16× or skip-idle speed and a scrubber.
 - **`fleetperch tui`: a terminal dashboard.** Live sessions, the attention inbox (resolve with `r`, dismiss with `d`) and the timeline of the session you open, with commands and their exit codes. Keyboard-driven, with `/` to filter.
 - **Desktop app (preview)** in `desktop/`: the dashboard in its own window, with a tray icon to open it, pause notifications or quit. Build it yourself for now; see `desktop/README.md`.
+- **Gemini CLI support.** Sessions appear live from Gemini CLI's chat recordings (`~/.gemini/tmp/*/chats/*.jsonl`). Optional hooks, added by `fleetperch init` after asking, flag approval waits and finished turns.
+- **OpenTelemetry receiver.** Any agent can send OTLP/HTTP (JSON or protobuf) to `http://127.0.0.1:7420/v1/logs`, `/v1/traces` and `/v1/metrics`. FleetPerch understands Claude Code, Codex CLI and Gemini CLI telemetry and the GenAI semantic conventions. OTLP data from agents whose logs are already read is ignored unless you run `fleetperch otlp --include <agent>`.
 
 ### Changed
 

@@ -8,9 +8,13 @@ const AGENTS: Record<string, { name: string; short: string }> = {
   codex: { name: "Codex CLI", short: "CX" },
   opencode: { name: "OpenCode", short: "OC" },
   copilot: { name: "GitHub Copilot", short: "GH" },
+  gemini: { name: "Gemini CLI", short: "GM" },
 };
 
-export const agentColor = (id: string) => (AGENTS[id] ? `var(--agent-${id})` : "var(--agent-other)");
+/** Agents with their own validated color; every other agent uses the neutral one. */
+const COLORED = new Set(AGENT_ORDER);
+
+export const agentColor = (id: string) => (COLORED.has(id) ? `var(--agent-${id})` : "var(--agent-other)");
 
 /** Agents started with `fleetperch run` have ids like `run:aider`. */
 export const RUN_PREFIX = "run:";

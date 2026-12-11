@@ -4,9 +4,10 @@
 
 use crate::approvals::{self, ApprovalPrefs, Approvals, Decision, PendingView};
 use crate::tailer::lock;
-use crate::{desktop_notify, export, remote_notify, ui};
+use crate::{desktop_notify, export, otlp, remote_notify, ui};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
@@ -242,8 +243,15 @@ pub fn router(state: Shared) -> Router {
         .route("/hooks/{agent}", post(hook))
         .route("/ingest", post(crate::ingest::ingest))
         .merge(remote_notify::routes());
+    // OTLP/HTTP receiver for agents' OpenTelemetry exporters (see `otlp.rs`).
+    let otlp = Router::new()
+        .route("/logs", post(otlp::logs))
+        .route("/traces", post(otlp::traces))
+        .route("/metrics", post(otlp::metrics))
+        .layer(DefaultBodyLimit::max(otlp::MAX_BODY));
     Router::new()
         .nest("/api", api)
+        .nest("/v1", otlp)
         .route("/ws", get(ws))
         .fallback(ui::serve)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -265,6 +273,17 @@ async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
         .is_some_and(|h| allowed_hosts.iter().any(|a| a == h));
     if !host_ok {
         return (StatusCode::FORBIDDEN, "bad host").into_response();
+    }
+    if otlp::PATHS.contains(&req.uri().path()) {
+        // Agents' OTLP exporters send no token and no Origin. Only browsers send an Origin, so
+        // refusing every request that has one keeps web pages out of this token-free path.
+        if headers.contains_key(header::ORIGIN) {
+            return (StatusCode::FORBIDDEN, "bad origin").into_response();
+        }
+        if req.method() != axum::http::Method::POST {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        return next.run(req).await;
     }
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
         let ok = allowed_hosts

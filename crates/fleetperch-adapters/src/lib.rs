@@ -5,7 +5,9 @@
 pub mod claude_code;
 pub mod codex;
 pub mod copilot;
+pub mod gemini;
 pub mod opencode;
+pub mod otlp;
 mod util;
 
 use fleetperch_core::Batch;
@@ -74,6 +76,7 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(codex::Codex::default()),
         Box::new(copilot::Copilot::default()),
         Box::new(opencode::OpenCode::default()),
+        Box::new(gemini::Gemini::default()),
     ]
 }
 

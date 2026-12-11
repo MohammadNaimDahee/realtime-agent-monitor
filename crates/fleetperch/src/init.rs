@@ -2,6 +2,7 @@
 //! Edits are merged (never overwrite), backed up, atomic, idempotent and fully reversible.
 
 pub mod copilot;
+mod gemini;
 
 use crate::paths;
 use anyhow::{Context, Result};
@@ -157,7 +158,9 @@ fn is_ours(entry: &Value) -> bool {
         .is_some_and(|hs| {
             hs.iter().any(|h| {
                 h.get("command").and_then(Value::as_str).is_some_and(|c| {
-                    c.contains(&format!("{} hook", brand::BIN)) || c.contains(" hook claude-code")
+                    c.contains(&format!("{} hook", brand::BIN))
+                        || c.contains(" hook claude-code")
+                        || (c.contains(brand::BIN) && c.ends_with(" hook gemini"))
                 })
             })
         })
@@ -282,7 +285,8 @@ pub fn install(yes: bool) -> Result<()> {
     let copilot = copilot::install(yes);
     println!();
     let opencode = crate::opencode_plugin::install(yes);
-    claude.and(copilot).and(opencode)
+    let gemini = gemini::install(yes);
+    claude.and(copilot).and(opencode).and(gemini)
 }
 
 fn install_claude(yes: bool) -> Result<()> {
@@ -353,7 +357,8 @@ pub fn check() -> Result<()> {
     let claude = check_claude();
     let copilot = copilot::check();
     let opencode = crate::opencode_plugin::check();
-    claude.and(copilot).and(opencode)
+    let gemini = gemini::check();
+    claude.and(copilot).and(opencode).and(gemini)
 }
 
 fn check_claude() -> Result<()> {
@@ -392,7 +397,8 @@ pub fn uninstall(yes: bool) -> Result<()> {
     let claude = uninstall_claude(yes);
     let copilot = copilot::uninstall(yes);
     let opencode = crate::opencode_plugin::uninstall(yes);
-    claude.and(copilot).and(opencode)
+    let gemini = gemini::uninstall(yes);
+    claude.and(copilot).and(opencode).and(gemini)
 }
 
 fn uninstall_claude(yes: bool) -> Result<()> {

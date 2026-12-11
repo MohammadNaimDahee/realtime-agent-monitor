@@ -54,8 +54,10 @@ All screenshots use generated demo data (`scripts/demo/generate.py`), not real s
 | Codex CLI | Session rollout files | Working |
 | OpenCode | Plugin + read-only history import | Working |
 | GitHub Copilot CLI | Session state (`~/.copilot/session-state`) + hooks | Working |
-| Gemini CLI, Cursor, Aider, any OpenTelemetry agent | Hooks / logs / OTLP | Planned |
+| Gemini CLI | Chat recordings + optional hooks (or OTLP) | New, not yet tested against a live session |
+| Any OpenTelemetry agent | OTLP/HTTP receiver on `127.0.0.1:7420/v1/*` (GenAI conventions) | New |
 | Any other terminal agent | `fleetperch run -- <command>` (terminal output, typed lines, child processes) | Working (best effort) |
+| Cursor, Aider | | Planned |
 
 ## How it works
 
@@ -119,7 +121,8 @@ Other commands:
 | `fleetperch status` | Is it running, which agents are detected |
 | `fleetperch tui` | Terminal dashboard: live sessions, attention inbox, session timeline |
 | `fleetperch import --days 30` | Backfill history |
-| `fleetperch uninstall` | Remove the hooks and the OpenCode plugin |
+| `fleetperch otlp` | Show the OpenTelemetry receiver and which agents' OTLP data is kept (`--include <agent>`) |
+| `fleetperch uninstall` | Remove the hooks (Claude Code, Copilot CLI, Gemini CLI) and the OpenCode plugin |
 | `fleetperch service install` | Start at login (launchd, systemd or Windows; asks first; `uninstall` / `status`) |
 | `fleetperch doctor` | Check the setup and say how to fix problems (changes nothing) |
 | `fleetperch export <id>` | Save a session as Markdown or JSON (`--format json`, `-o file`) |

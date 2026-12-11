@@ -1,0 +1,78 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "gemini-cli" } },
+          { "key": "service.version", "value": { "stringValue": "v24.0.0" } },
+          { "key": "session.id", "value": { "stringValue": "cccccccc-0000-4000-8000-000000000003" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": { "name": "gemini-cli" },
+          "logRecords": [
+            {
+              "timeUnixNano": "1765360800000000000",
+              "body": { "stringValue": "CLI configuration loaded." },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "gemini_cli.config" } },
+                { "key": "session.id", "value": { "stringValue": "cccccccc-0000-4000-8000-000000000003" } },
+                { "key": "model", "value": { "stringValue": "gemini-3-pro" } },
+                { "key": "approval_mode", "value": { "stringValue": "default" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1765360801000000000",
+              "body": { "stringValue": "User prompt. Length: 19." },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "gemini_cli.user_prompt" } },
+                { "key": "session.id", "value": { "stringValue": "cccccccc-0000-4000-8000-000000000003" } },
+                { "key": "prompt_id", "value": { "stringValue": "cccccccc########1" } },
+                { "key": "prompt_length", "value": { "intValue": 19 } },
+                { "key": "prompt", "value": { "stringValue": "Explain this module" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1765360802000000000",
+              "body": { "stringValue": "Tool call: run_shell_command. Success: true. Duration: 40ms." },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "gemini_cli.tool_call" } },
+                { "key": "session.id", "value": { "stringValue": "cccccccc-0000-4000-8000-000000000003" } },
+                { "key": "function_name", "value": { "stringValue": "run_shell_command" } },
+                { "key": "function_args", "value": { "stringValue": "{\"command\":\"ls src\"}" } },
+                { "key": "duration_ms", "value": { "intValue": 40 } },
+                { "key": "success", "value": { "boolValue": true } },
+                { "key": "decision", "value": { "stringValue": "accept" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1765360803000000000",
+              "body": { "stringValue": "API response from gemini-3-pro. Status: 200. Duration: 900ms." },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "gemini_cli.api_response" } },
+                { "key": "session.id", "value": { "stringValue": "cccccccc-0000-4000-8000-000000000003" } },
+                { "key": "model", "value": { "stringValue": "gemini-3-pro" } },
+                { "key": "status_code", "value": { "intValue": 200 } },
+                { "key": "input_token_count", "value": { "intValue": 3000 } },
+                { "key": "output_token_count", "value": { "intValue": 120 } },
+                { "key": "cached_content_token_count", "value": { "intValue": 1000 } },
+                { "key": "thoughts_token_count", "value": { "intValue": 30 } }
+              ]
+            },
+            {
+              "timeUnixNano": "1765360804000000000",
+              "body": { "stringValue": "API error for gemini-3-pro. Error: quota exceeded." },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "gemini_cli.api_error" } },
+                { "key": "session.id", "value": { "stringValue": "cccccccc-0000-4000-8000-000000000003" } },
+                { "key": "error.message", "value": { "stringValue": "quota exceeded" } },
+                { "key": "status_code", "value": { "intValue": 429 } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
