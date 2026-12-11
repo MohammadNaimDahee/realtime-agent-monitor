@@ -225,7 +225,8 @@ impl RulesEngine {
     }
 }
 
-/// A question for the user: high (notifies) when the agent waits on it, otherwise inbox only.
+/// A question for the user (high, so it notifies). One the agent posted without blocking on it
+/// clears with the next prompt instead of with any activity.
 fn question_hit(ev: &Event, blocking: bool) -> RuleHit {
     let detail = question::questions(&ev.payload)
         .map(|q| question::digest(q))
@@ -239,10 +240,11 @@ fn question_hit(ev: &Event, blocking: bool) -> RuleHit {
             auto_resolve: true,
         }
     } else {
+        // Codex asks this way and then waits for the reply in practice, so it notifies too.
         RuleHit {
             rule_id: question::ASYNC_QUESTION_RULE,
-            severity: Severity::Warn,
-            title: "Asked you a question".into(),
+            severity: Severity::High,
+            title: "Asking you a question".into(),
             detail,
             // The agent keeps working, so activity says nothing; the next prompt clears it.
             auto_resolve: false,

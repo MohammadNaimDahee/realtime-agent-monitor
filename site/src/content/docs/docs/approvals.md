@@ -43,7 +43,7 @@ Approving a plan (`ExitPlanMode`) always stays in the terminal.
 
 ## What about Codex questions?
 
-When Codex asks you something (its `request_user_input` tool, in plan mode), the Inbox shows the question and its options and notifies you; it clears as soon as you answer in Codex. Codex doesn't let other programs answer its questions in a normal terminal session, so FleetPerch doesn't try. Questions Codex posts while it keeps working appear as a warning and clear with your next message.
+When Codex asks you something (its `request_user_input` tool, in plan mode), the Inbox shows the question and its options and notifies you; it clears as soon as you answer in Codex. Codex doesn't let other programs answer its questions in a normal terminal session, so FleetPerch doesn't try. Recent Codex versions ask with an "async" variant and wait for you to type the answer as your next message; those show the same way and clear when you send it.
 
 ## What if I don't answer?
 

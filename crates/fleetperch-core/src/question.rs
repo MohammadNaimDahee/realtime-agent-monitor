@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 
 /// A question the agent is waiting on (raises a notification).
 pub const QUESTION_RULE: &str = "attention.question";
-/// A question posted while the agent keeps working (inbox only, cleared by the next prompt).
+/// A question posted without blocking the tool call (Codex `request_user_input_async`). The
+/// agent usually waits for the reply anyway; it is cleared by the next prompt.
 pub const ASYNC_QUESTION_RULE: &str = "attention.question-async";
 
 /// The normalized questions in an event payload, if it carries any.

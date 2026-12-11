@@ -1464,7 +1464,7 @@ mod tests {
             ),
         );
         assert_eq!(o.attention[0].rule_id, crate::question::ASYNC_QUESTION_RULE);
-        assert_eq!(o.attention[0].severity, Severity::Warn);
+        assert_eq!(o.attention[0].severity, Severity::High);
         assert_eq!(o.attention[0].detail, "Which DB? (Postgres)");
         // The agent keeps working: the async question stays open...
         let o = one(
