@@ -5,6 +5,8 @@
  */
 export const NAME = 'FleetPerch';
 export const BIN = 'fleetperch';
+/** Other spellings people search for; declared as alternateName so search engines connect them. */
+export const ALT_NAMES = ['Fleet Perch'];
 export const REPO_URL = 'https://github.com/MohammadNaimDahee/realtime-agent-monitor';
 export const LICENSE = 'MIT';
 export const DEFAULT_PORT = 7420;

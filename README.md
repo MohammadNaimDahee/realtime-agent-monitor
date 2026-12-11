@@ -4,7 +4,7 @@
 
 ![FleetPerch overview: live sessions, agent activity and an attention inbox](docs/screenshots/overview.png)
 
-FleetPerch watches every AI coding agent on your machine and shows, as it happens:
+FleetPerch (one word, sometimes written "Fleet Perch") watches every AI coding agent on your machine and shows, as it happens:
 
 - **What each agent was asked**, and what it answered (including its thinking, where the agent exposes it)
 - **Every tool call and shell command** it runs, and **every file it edits** (as diffs)

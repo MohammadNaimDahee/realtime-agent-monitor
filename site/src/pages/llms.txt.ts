@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { absUrl } from '../lib/url';
-import { CANONICAL_DESCRIPTION, NAME, REPO_URL } from '../consts';
+import { ALT_NAMES, CANONICAL_DESCRIPTION, NAME, REPO_URL } from '../consts';
 import { SECTION_ORDER, docMarkdownPath, docPath, sortedDocs } from '../lib/docs';
 
 /** /llms.txt in the llmstxt.org format, generated from the docs collection at build time. */
@@ -14,7 +14,7 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     `> ${CANONICAL_DESCRIPTION}`,
     '',
-    `${NAME} runs on each user's own machine (a single Rust binary with a local dashboard at http://127.0.0.1:7420). ` +
+    `${NAME} (also written "${ALT_NAMES.join('", "')}") runs on each user's own machine (a single Rust binary with a local dashboard at http://127.0.0.1:7420). ` +
       'It reads AI coding agents\' local session files and optional hooks, redacts secrets before storage, ' +
       'and flags what needs the human: approvals, finished turns, errors, risky commands, secret-file reads and loops. ' +
       'Status: early development (v0.2). Claude Code and Codex CLI work; OpenCode and GitHub Copilot CLI are planned for v1; ' +

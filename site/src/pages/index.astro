@@ -2,7 +2,7 @@
 import { Image, getImage } from 'astro:assets';
 import Base from '../layouts/Base.astro';
 import { absUrl, withBase } from '../lib/url';
-import { BIN, CANONICAL_DESCRIPTION, DEFAULT_PORT, HOME_DESCRIPTION, LICENSE, NAME, REPO_URL } from '../consts';
+import { ALT_NAMES, BIN, CANONICAL_DESCRIPTION, DEFAULT_PORT, HOME_DESCRIPTION, LICENSE, NAME, REPO_URL } from '../consts';
 
 import overview from '../assets/screenshots/overview.png';
 import session from '../assets/screenshots/session.png';
@@ -76,7 +76,7 @@ const pipeline = [
 const faq = [
   {
     q: 'What is FleetPerch?',
-    a: `${CANONICAL_DESCRIPTION} It runs on your own machine and shows what each agent is doing as it happens, and what needs your attention now.`,
+    a: `${CANONICAL_DESCRIPTION} (The name is one word, sometimes written "${ALT_NAMES[0]}".) It runs on your own machine and shows what each agent is doing as it happens, and what needs your attention now.`,
   },
   {
     q: 'Which agents work today?',
@@ -107,12 +107,13 @@ const jsonLd = [
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
     name: NAME,
+    alternateName: ALT_NAMES,
     description: CANONICAL_DESCRIPTION,
     url: abs('/'),
     applicationCategory: 'DeveloperApplication',
     applicationSubCategory: 'AI coding agent monitoring',
-    operatingSystem: 'macOS, Linux',
-    softwareVersion: '0.1',
+    operatingSystem: 'macOS, Linux, Windows',
+    softwareVersion: '0.2.1',
     license: 'https://opensource.org/licenses/MIT',
     isAccessibleForFree: true,
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
@@ -126,6 +127,7 @@ const jsonLd = [
     '@context': 'https://schema.org',
     '@type': 'WebSite',
     name: NAME,
+    alternateName: ALT_NAMES,
     url: abs('/'),
     description: CANONICAL_DESCRIPTION,
   },
