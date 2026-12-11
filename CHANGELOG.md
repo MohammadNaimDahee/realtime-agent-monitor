@@ -15,6 +15,8 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 - **Phone and chat notifications (opt-in).** Send the same alerts as desktop notifications to ntfy, Slack, Discord or any webhook, with a "Send test" for each. Off by default; this sends data off your machine. Only the alert title is sent unless you turn on details, secrets are masked, and webhook URLs and tokens are stored readable only by you and never shown in full.
 - **File conflicts.** The Inbox warns when two sessions, of the same or different agents, edit the same file within 10 minutes, and names both.
 - Architecture decision records in `docs/adr/`.
+- `fleetperch run -- <command>`: monitor any terminal agent without an integration (output, typed lines, child processes, exit code). The program runs exactly as usual, also when the monitor is off.
+- **Replay** tab on every session: step through it with play/pause, 1×/4×/16× or skip-idle speed and a scrubber.
 
 ### Changed
 

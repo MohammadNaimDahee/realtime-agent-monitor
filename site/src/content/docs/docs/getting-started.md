@@ -132,5 +132,5 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
 
 - [Monitor Claude Code](/docs/agents/claude-code/) and [monitor Codex CLI](/docs/agents/codex-cli/): exactly what is read.
 - [Attention inbox and rules](/docs/attention-inbox/): what gets flagged and why.
-- [Start at login, check your setup and export sessions](/docs/commands/).
+- [All commands](/docs/commands/): start at login, check your setup, export sessions and `fleetperch run`.
 - [Privacy and security](/docs/privacy-security/): what stays on your machine.

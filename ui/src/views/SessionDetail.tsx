@@ -34,10 +34,14 @@ import { EventDetail, EventRow } from "../components/EventView";
 import { AlertExpand, ExpandChevron, useExpanded } from "../components/AlertItem";
 import { AvailableTools } from "../components/ToolAccess";
 import { SessionApprovals, usePendingApprovals } from "../components/Approvals";
+import { attachResults } from "../events";
+import { ReplayTab } from "./Replay";
 
-type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "tools" | "activity";
+type Tab = "summary" | "turns" | "subagents" | "files" | "commands" | "tools" | "activity" | "replay";
 
-const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "tools", "activity"];
+const TABS: Tab[] = ["summary", "turns", "subagents", "files", "commands", "tools", "activity", "replay"];
+/** Tabs that load their own data and don't wait for the summary. */
+const STANDALONE: Tab[] = ["activity", "replay"];
 
 export function SessionDetail({ session: s, now, initialTab, focusEvent }: { session: Session; now: number; initialTab?: string; focusEvent?: string }) {
   const valid = (t?: string): t is Tab => (TABS as string[]).includes(t ?? "");
@@ -64,15 +68,16 @@ export function SessionDetail({ session: s, now, initialTab, focusEvent }: { ses
         <TabBtn id="commands" tab={tab} setTab={setTab} label="Commands" count={sm?.commands} />
         <TabBtn id="tools" tab={tab} setTab={setTab} label="Tools" count={sm?.tools.length} />
         <TabBtn id="activity" tab={tab} setTab={setTab} label="Full activity" />
+        <TabBtn id="replay" tab={tab} setTab={setTab} label="Replay" />
       </div>
       <div className="min-h-0 flex-1">
-        {summary.isLoading && tab !== "activity" ? (
+        {summary.isLoading && !STANDALONE.includes(tab) ? (
           <div className="grid gap-4 p-6 lg:grid-cols-3">
             <Skeleton className="h-40 lg:col-span-2" />
             <Skeleton className="h-40" />
             <Skeleton className="h-64 lg:col-span-2" />
           </div>
-        ) : summary.isError && tab !== "activity" ? (
+        ) : summary.isError && !STANDALONE.includes(tab) ? (
           <Empty title="Couldn't load this session's summary" />
         ) : (
           <>
@@ -83,6 +88,7 @@ export function SessionDetail({ session: s, now, initialTab, focusEvent }: { ses
             {tab === "commands" && sm && <CommandsTab s={s} sm={sm} />}
             {tab === "tools" && sm && <ToolsTab s={s} sm={sm} />}
             {tab === "activity" && <ActivityTab s={s} focus={focusEvent} />}
+            {tab === "replay" && <ReplayTab s={s} />}
           </>
         )}
       </div>
@@ -1065,18 +1071,6 @@ const GROUPS: { id: string; label: string; kinds: EventKind[] | null }[] = [
   { id: "edit", label: "Edits", kinds: ["file_edit"] },
   { id: "tool", label: "Tools", kinds: ["tool_call", "mcp_call", "subagent_start", "subagent_stop"] },
 ];
-
-function attachResults(evs: AgentEvent[], keepThinking: boolean) {
-  const callIds = new Set(evs.filter((e) => e.kind !== "tool_result").map((e) => e.id));
-  const results = new Map<string, AgentEvent>();
-  const rows: AgentEvent[] = [];
-  for (const e of evs) {
-    if (e.kind === "tool_result" && e.parent_id && callIds.has(e.parent_id)) results.set(e.parent_id, e);
-    else if (e.kind === "thinking" && !keepThinking) continue;
-    else rows.push(e);
-  }
-  return { rows, results };
-}
 
 function ActivityTab({ s, focus }: { s: Session; focus?: string }) {
   const events = useQuery({ queryKey: keys.events(s.id), queryFn: () => api.events(s.id) });

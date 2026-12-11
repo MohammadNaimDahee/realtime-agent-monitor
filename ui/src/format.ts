@@ -12,8 +12,15 @@ const AGENTS: Record<string, { name: string; short: string }> = {
 
 export const agentColor = (id: string) => (AGENTS[id] ? `var(--agent-${id})` : "var(--agent-other)");
 
+/** Agents started with `fleetperch run` have ids like `run:aider`. */
+export const RUN_PREFIX = "run:";
+
 export function agentInfo(id: string) {
   const a = AGENTS[id];
+  if (!a && id.startsWith(RUN_PREFIX)) {
+    const name = id.slice(RUN_PREFIX.length);
+    return { id, name: `${name} (run)`, short: name.slice(0, 2).toUpperCase(), color: agentColor(id) };
+  }
   return { id, name: a?.name ?? id, short: a?.short ?? id.slice(0, 2).toUpperCase(), color: agentColor(id) };
 }
 

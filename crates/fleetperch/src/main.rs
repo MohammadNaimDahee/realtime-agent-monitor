@@ -6,11 +6,13 @@ mod desktop_notify;
 mod doctor;
 mod export;
 mod hook;
+mod ingest;
 mod init;
 mod opencode_import;
 mod opencode_plugin;
 mod paths;
 mod remote_notify;
+mod run;
 mod server;
 mod service;
 mod tailer;
@@ -96,6 +98,15 @@ enum Command {
     Doctor,
     /// Export one session as Markdown or JSON.
     Export(export::ExportArgs),
+    /// Run any terminal agent under the monitor: `fleetperch run -- aider --model x`.
+    Run {
+        /// Agent name shown in the dashboard (default: the program's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// The program and its arguments, after `--`.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
     Hook {
@@ -112,6 +123,10 @@ fn main() -> Result<()> {
         // Hot path: no logging setup, no runtime.
         hook::run(agent, event.as_deref(), cli.data_dir.as_ref());
         return Ok(());
+    }
+    if let Command::Run { name, command } = &cli.cmd {
+        // No logging setup: the terminal belongs to the wrapped program.
+        std::process::exit(run::run(cli.data_dir.as_ref(), name.as_deref(), command));
     }
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -211,7 +226,7 @@ fn main() -> Result<()> {
         Command::Service(a) => service::run_cmd(cli.data_dir.as_ref(), a),
         Command::Doctor => doctor::run(cli.data_dir.as_ref()),
         Command::Export(a) => export::run(cli.data_dir.as_ref(), a),
-        Command::Hook { .. } => unreachable!(),
+        Command::Hook { .. } | Command::Run { .. } => unreachable!(),
     }
 }
 

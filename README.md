@@ -15,6 +15,8 @@ FleetPerch (one word, sometimes written "Fleet Perch"; also known as Realtime Ag
 - **Tools**: which tools each agent and subagent used, and every tool it could use (built-in and MCP, per server)
 - **Tokens and context usage** per session, agent, model and day
 - **Full-text search** across all of your agent history
+- **Replay** any session step by step: play, pause, 1×/4×/16× or skip idle gaps, and scrub to any moment
+- **Any other terminal agent** with `fleetperch run -- <command>` (for example `fleetperch run -- aider`): its output, the lines you type, the commands it starts and its exit code, with no integration needed
 - **Your choice of what is monitored**: switch off whole agents, single subagents, project folders or models, or mute one session
 
 Everything stays on your machine. FleetPerch runs a small local daemon bound to `127.0.0.1`, stores data in SQLite under `~/.fleetperch`, **redacts secrets before anything is stored**, and sends no telemetry.
@@ -53,6 +55,7 @@ All screenshots use generated demo data (`scripts/demo/generate.py`), not real s
 | OpenCode | Plugin + read-only history import | Working |
 | GitHub Copilot CLI | Session state (`~/.copilot/session-state`) + hooks | Working |
 | Gemini CLI, Cursor, Aider, any OpenTelemetry agent | Hooks / logs / OTLP | Planned |
+| Any other terminal agent | `fleetperch run -- <command>` (terminal output, typed lines, child processes) | Working (best effort) |
 
 ## How it works
 
