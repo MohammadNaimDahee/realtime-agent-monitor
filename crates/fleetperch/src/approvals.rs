@@ -18,7 +18,10 @@ pub const PREFS_KEY: &str = "approvals.prefs";
 
 /// Tools whose prompt is a question for the user, not a permission: answering them needs the
 /// user's own input, so they are always left to the terminal.
-const NOT_REMOTE: &[&str] = &["AskUserQuestion", "ExitPlanMode"];
+/// (`AskUserQuestion` is answered through its own `PreToolUse` hook instead.)
+const NOT_REMOTE: &[&str] = &[ASK_TOOL, "ExitPlanMode"];
+
+pub use fleetperch_adapters::claude_code::ASK_TOOL;
 
 /// Allowed wait times, in seconds (the hook itself is registered with a longer timeout).
 pub const WAIT_CHOICES: &[u32] = &[30, 60, 120, 300];
@@ -62,17 +65,34 @@ pub enum Decision {
     Deny {
         message: String,
     },
+    /// Answers to an `AskUserQuestion` prompt: question text → chosen label(s) or own words.
+    Answer {
+        answers: serde_json::Map<String, Value>,
+    },
 }
 
 impl Decision {
-    /// The hook's stdout for Claude Code's `PermissionRequest` event.
-    pub fn claude_output(&self) -> Value {
+    /// The hook's stdout. `input` is the tool input Claude Code sent with the prompt.
+    pub fn claude_output(&self, input: &Value) -> Value {
         let decision = match self {
             Decision::Allow { rule: None } => json!({ "behavior": "allow" }),
             Decision::Allow { rule: Some(r) } => {
                 json!({ "behavior": "allow", "updatedPermissions": [r] })
             }
             Decision::Deny { message } => json!({ "behavior": "deny", "message": message }),
+            Decision::Answer { answers } => {
+                // Documented PreToolUse protocol: echo the whole input back and add `answers`.
+                let mut updated = input.clone();
+                if let Some(o) = updated.as_object_mut() {
+                    o.insert("answers".into(), Value::Object(answers.clone()));
+                }
+                return json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "permissionDecisionReason": format!("Answered in {}", fleetperch_core::brand::NAME),
+                    "updatedInput": updated,
+                } });
+            }
         };
         json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } })
     }
@@ -168,6 +188,35 @@ pub fn answerable(payload: &Value) -> bool {
             .is_some_and(|t| !NOT_REMOTE.contains(&t))
 }
 
+/// Whether this hook payload is a question the dashboard can answer (Claude Code runs our
+/// `PreToolUse` hook for `AskUserQuestion` before it shows the question).
+pub fn answerable_question(payload: &Value) -> bool {
+    payload.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
+        && payload.get("tool_name").and_then(Value::as_str) == Some(ASK_TOOL)
+        && payload
+            .get("tool_input")
+            .and_then(|i| i.get("questions"))
+            .and_then(Value::as_array)
+            .is_some_and(|q| !q.is_empty())
+}
+
+/// Check the dashboard's answers against the questions: every question answered, nothing else,
+/// each answer non-empty. Returns the answers map Claude Code expects, or `None`.
+pub fn validate_answers(input: &Value, answers: &Value) -> Option<serde_json::Map<String, Value>> {
+    let questions = input.get("questions")?.as_array()?;
+    let given = answers.as_object()?;
+    let mut out = serde_json::Map::new();
+    for q in questions {
+        let text = q.get("question")?.as_str()?;
+        let a = given.get(text)?.as_str()?.trim();
+        if a.is_empty() || a.chars().count() > 2000 {
+            return None;
+        }
+        out.insert(text.to_owned(), json!(a));
+    }
+    (out.len() == given.len()).then_some(out)
+}
+
 /// The suggested permission rules in a `PermissionRequest` payload (Claude Code's
 /// `permission_suggestions`), kept only when they have the documented shape.
 pub fn suggestions(payload: &Value) -> Vec<Value> {
@@ -204,7 +253,7 @@ mod tests {
 
     #[test]
     fn outputs_match_claude_code_hook_protocol() {
-        let allow = Decision::Allow { rule: None }.claude_output();
+        let allow = Decision::Allow { rule: None }.claude_output(&Value::Null);
         assert_eq!(
             allow["hookSpecificOutput"]["hookEventName"],
             "PermissionRequest"
@@ -214,7 +263,7 @@ mod tests {
         let always = Decision::Allow {
             rule: Some(rule.clone()),
         }
-        .claude_output();
+        .claude_output(&Value::Null);
         assert_eq!(
             always["hookSpecificOutput"]["decision"]["updatedPermissions"][0],
             rule
@@ -222,9 +271,44 @@ mod tests {
         let deny = Decision::Deny {
             message: "no".into(),
         }
-        .claude_output();
+        .claude_output(&Value::Null);
         assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
         assert_eq!(deny["hookSpecificOutput"]["decision"]["message"], "no");
+    }
+
+    #[test]
+    fn answers_echo_the_questions_back() {
+        let input = json!({ "questions": [
+            { "question": "Which DB?", "header": "DB", "options": [{ "label": "Postgres" }], "multiSelect": false },
+            { "question": "Tests?", "options": [{ "label": "Yes" }, { "label": "No" }] }
+        ] });
+        let answers = validate_answers(
+            &input,
+            &json!({ "Which DB?": "Postgres", "Tests?": " my own words " }),
+        )
+        .unwrap();
+        let out = Decision::Answer { answers }.claude_output(&input);
+        let h = &out["hookSpecificOutput"];
+        assert_eq!(h["hookEventName"], "PreToolUse");
+        assert_eq!(h["permissionDecision"], "allow");
+        assert_eq!(h["updatedInput"]["questions"], input["questions"]);
+        assert_eq!(h["updatedInput"]["answers"]["Tests?"], "my own words");
+
+        assert!(validate_answers(&input, &json!({ "Which DB?": "Postgres" })).is_none());
+        assert!(validate_answers(&input, &json!({ "Which DB?": "x", "Tests?": "" })).is_none());
+        assert!(validate_answers(
+            &input,
+            &json!({ "Which DB?": "x", "Tests?": "y", "z": "w" })
+        )
+        .is_none());
+        assert!(answerable_question(
+            &json!({ "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion", "tool_input": input })
+        ));
+        assert!(!answerable_question(
+            &json!({ "hook_event_name": "PreToolUse",
+            "tool_name": "Bash", "tool_input": input })
+        ));
     }
 
     #[test]

@@ -5,6 +5,8 @@ mod daemon;
 mod desktop_notify;
 mod hook;
 mod init;
+#[cfg(target_os = "macos")]
+mod macos_app;
 mod paths;
 mod server;
 mod tailer;
@@ -285,6 +287,9 @@ async fn start(
         },
     )?;
 
+    if notify_enabled {
+        desktop_notify::setup(&dir, port);
+    }
     tokio::spawn(watch_logs(state.clone(), import_days));
 
     let url = format!("http://127.0.0.1:{port}");

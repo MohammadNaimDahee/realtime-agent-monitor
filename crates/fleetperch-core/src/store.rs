@@ -325,11 +325,22 @@ impl Store {
             ) {
                 let mut stmt = tx.prepare_cached(
                     "UPDATE attention SET status = 'resolved'
-                     WHERE session_id = ?1 AND status = 'open' AND auto_resolve = 1 AND ts <= ?2
+                     WHERE session_id = ?1 AND status = 'open' AND ts <= ?2
+                       AND (auto_resolve = 1 OR (?3 AND rule_id = ?4))
                      RETURNING id, session_id, event_id, agent, rule_id, severity, title, detail, ts, status, auto_resolve",
                 )?;
+                // A new prompt also answers questions the agent posted without waiting.
+                let is_prompt = ev.kind == EventKind::Prompt;
                 let resolved = stmt
-                    .query_map(params![ev.session_id, ev.ts], attention_from_row)?
+                    .query_map(
+                        params![
+                            ev.session_id,
+                            ev.ts,
+                            is_prompt,
+                            crate::question::ASYNC_QUESTION_RULE
+                        ],
+                        attention_from_row,
+                    )?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 out.attention.extend(resolved);
             }
@@ -1425,6 +1436,62 @@ mod tests {
         assert_eq!(st.search("deploy", 10).unwrap().len(), 1);
         assert!(st.search("sk-abcdefghij", 10).unwrap().is_empty());
         assert!(st.search("\"unbalanced", 10).is_ok());
+    }
+
+    #[test]
+    fn questions_raise_their_own_alerts_and_clear() {
+        let mut st = Store::open_in_memory().unwrap();
+        let now = 10_000_000_000;
+        let q = json!([{ "question": "Which DB?", "options": [{ "label": "Postgres" }] }]);
+        let one = |st: &mut Store, e: Event| {
+            st.ingest(
+                Batch {
+                    sessions: vec![],
+                    events: vec![e],
+                },
+                now,
+            )
+            .unwrap()
+        };
+        let o = one(
+            &mut st,
+            ev(
+                "a",
+                now,
+                EventKind::AssistantMessage,
+                "Asks: Which DB?",
+                json!({ "questions": q, "blocking": false }),
+            ),
+        );
+        assert_eq!(o.attention[0].rule_id, crate::question::ASYNC_QUESTION_RULE);
+        assert_eq!(o.attention[0].severity, Severity::Warn);
+        assert_eq!(o.attention[0].detail, "Which DB? (Postgres)");
+        // The agent keeps working: the async question stays open...
+        let o = one(
+            &mut st,
+            ev("t", now + 1, EventKind::ToolResult, "ok", json!({})),
+        );
+        assert!(o.attention.is_empty());
+        // ...until the user's next prompt.
+        let o = one(
+            &mut st,
+            ev("p", now + 2, EventKind::Prompt, "Postgres", json!({})),
+        );
+        assert_eq!(o.attention[0].status, AttentionStatus::Resolved);
+
+        let o = one(
+            &mut st,
+            ev(
+                "b",
+                now + 3,
+                EventKind::PermissionRequest,
+                "Asks: Which DB?",
+                json!({ "questions": q, "blocking": true }),
+            ),
+        );
+        assert_eq!(o.attention[0].rule_id, crate::question::QUESTION_RULE);
+        assert_eq!(o.attention[0].severity, Severity::High);
+        assert_eq!(o.attention[0].title, "Asking you a question");
     }
 
     #[test]

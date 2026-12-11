@@ -25,9 +25,22 @@ const CLAUDE_EVENTS: &[&str] = &[
 const PERMISSION_EVENT: &str = "PermissionRequest";
 const PERMISSION_TIMEOUT_SECS: u32 = 330;
 
+/// Claude Code's questions (`AskUserQuestion`) reach `PreToolUse` before they are shown. Only
+/// that tool matches, so no hook runs on other tool calls. Same wait rules as permissions.
+const QUESTION_EVENT: &str = "PreToolUse";
+const QUESTION_MATCHER: &str = "AskUserQuestion";
+
+/// The hooks that may wait for an answer from the dashboard: (event, matcher).
+const PROMPT_HOOKS: &[(&str, &str)] =
+    &[(PERMISSION_EVENT, "*"), (QUESTION_EVENT, QUESTION_MATCHER)];
+
 fn permission_entry(command: &str) -> Value {
+    prompt_entry(command, "*")
+}
+
+fn prompt_entry(command: &str, matcher: &str) -> Value {
     json!({
-        "matcher": "*",
+        "matcher": matcher,
         "hooks": [{
             "type": "command",
             "command": command,
@@ -37,15 +50,24 @@ fn permission_entry(command: &str) -> Value {
     })
 }
 
-/// Read-only: is our PermissionRequest hook in Claude Code's user settings?
+/// Read-only: are our prompt hooks (permissions and questions) in Claude Code's user settings?
 pub fn permission_hook_installed() -> bool {
     let Some(path) = claude_settings_path() else {
         return false;
     };
-    read_json(&path)
-        .ok()
-        .and_then(|v| v.get("hooks")?.get(PERMISSION_EVENT)?.as_array().cloned())
-        .is_some_and(|arr| arr.iter().any(is_ours))
+    let Ok(v) = read_json(&path) else {
+        return false;
+    };
+    PROMPT_HOOKS.iter().all(|(ev, matcher)| {
+        v.get("hooks")
+            .and_then(|h| h.get(*ev))
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|e| {
+                    is_ours(e) && e.get("matcher").and_then(Value::as_str) == Some(*matcher)
+                })
+            })
+    })
 }
 
 fn claude_settings_path() -> Option<PathBuf> {
@@ -100,13 +122,15 @@ pub fn add_claude_hooks(mut settings: Value, command: &str) -> Value {
         arr.retain(|e| !is_ours(e));
         arr.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }));
     }
-    let list = hooks.entry(PERMISSION_EVENT).or_insert_with(|| json!([]));
-    if !list.is_array() {
-        *list = json!([]);
+    for (ev, matcher) in PROMPT_HOOKS {
+        let list = hooks.entry(*ev).or_insert_with(|| json!([]));
+        if !list.is_array() {
+            *list = json!([]);
+        }
+        let arr = list.as_array_mut().expect("array");
+        arr.retain(|e| !is_ours(e));
+        arr.push(prompt_entry(command, matcher));
     }
-    let arr = list.as_array_mut().expect("array");
-    arr.retain(|e| !is_ours(e));
-    arr.push(permission_entry(command));
     settings
 }
 
@@ -230,6 +254,18 @@ pub fn install(yes: bool) -> Result<()> {
         "{}\n",
         serde_json::to_string_pretty(&json!({ PERMISSION_EVENT: [permission_entry(&command)] }))?
     );
+    println!(
+        "Plus a {QUESTION_EVENT} hook for {QUESTION_MATCHER} only, so Claude's questions show up in\n\
+         {name} with their options, and you can answer them there when dashboard answers are on.\n\
+         Otherwise it returns at once and Claude asks in the terminal:",
+        name = brand::NAME
+    );
+    println!(
+        "{}\n",
+        serde_json::to_string_pretty(
+            &json!({ QUESTION_EVENT: [prompt_entry(&command, QUESTION_MATCHER)] })
+        )?
+    );
     if !yes && !confirm("Apply this change?") {
         println!("No changes made.");
         return Ok(());
@@ -325,6 +361,9 @@ mod tests {
             perm[0]["hooks"][0].get("onFailure").is_none(),
             "failure must not deny"
         );
+        let pre = once["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 1);
+        assert_eq!(pre[0]["matcher"], "AskUserQuestion");
         // Keys keep their original order (serde_json preserve_order).
         assert_eq!(once.as_object().unwrap().keys().next().unwrap(), "model");
     }

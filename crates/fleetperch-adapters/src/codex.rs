@@ -10,7 +10,7 @@
 
 use crate::util::{cap, flatten_text, i, one_line, s};
 use crate::Adapter;
-use fleetperch_core::{fnv64, parse_ts, Batch, Event, EventKind, SessionPatch, Usage};
+use fleetperch_core::{fnv64, parse_ts, question, Batch, Event, EventKind, SessionPatch, Usage};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -182,7 +182,7 @@ fn parse_record(path: &Path, line: &str, rec: &Value, ctx: &mut Value) -> Batch 
                     json!({ "text": msg }),
                 ));
             }
-            t if t.contains("approval") || t.contains("request_user_input") => {
+            t if t.contains("approval") => {
                 let what = s(&pl, "command")
                     .map(str::to_owned)
                     .or_else(|| pl.get("command").map(flatten_text))
@@ -196,16 +196,48 @@ fn parse_record(path: &Path, line: &str, rec: &Value, ctx: &mut Value) -> Batch 
             }
             _ => {}
         },
+        // The blocking question tool. Codex waits until it gets a `function_call_output`.
         "response_item"
             if s(&pl, "type") == Some("function_call")
-                && s(&pl, "name").is_some_and(|n| n.starts_with("request_user_input")) =>
+                && s(&pl, "name") == Some("request_user_input") =>
         {
+            let args = s(&pl, "arguments")
+                .and_then(|a| serde_json::from_str::<Value>(a).ok())
+                .unwrap_or(Value::Null);
+            let questions =
+                question::normalize(args.get("questions").unwrap_or(&Value::Null), "question");
+            let summary = if questions.is_empty() {
+                "Asking you a question".to_owned()
+            } else {
+                format!("Asks: {}", one_line(&question::digest(&questions), 190))
+            };
+            let call_id = s(&pl, "call_id").unwrap_or("");
+            ctx["ask"] = json!(call_id);
             b.events.push(ev(
-                rid(&format!("ask:{}", s(&pl, "call_id").unwrap_or(""))),
+                rid(&format!("ask:{call_id}")),
                 EventKind::PermissionRequest,
-                "Asking you a question".into(),
-                json!({ "arguments": s(&pl, "arguments").and_then(|a| serde_json::from_str::<Value>(a).ok()) }),
+                summary,
+                json!({ "questions": questions, "blocking": true, "answer_in": "terminal" }),
             ));
+        }
+        // The answer to that question: clears the inbox item right away.
+        "response_item"
+            if s(&pl, "type") == Some("function_call_output")
+                && s(&pl, "call_id").is_some()
+                && s(&pl, "call_id") == ctx.get("ask").and_then(Value::as_str) =>
+        {
+            let call_id = s(&pl, "call_id").unwrap_or("").to_owned();
+            if let Some(o) = ctx.as_object_mut() {
+                o.remove("ask");
+            }
+            let mut e = ev(
+                rid(&format!("ask-out:{call_id}")),
+                EventKind::ToolResult,
+                "Question answered".into(),
+                json!({ "tool": "request_user_input" }),
+            );
+            e.parent_id = Some(rid(&format!("ask:{call_id}")));
+            b.events.push(e);
         }
         _ => {}
     }
@@ -245,14 +277,23 @@ fn item_event(
             ))
         }
         "AgentMessage" => {
-            let text = flatten_text(item.get("content")?);
-            (!text.trim().is_empty()).then(|| {
-                ev(
-                    EventKind::AssistantMessage,
-                    one_line(&text, 200),
-                    json!({ "text": cap(&text), "phase": item.get("phase") }),
-                )
-            })
+            let text = flatten_text(item.get("content").unwrap_or(&Value::Null));
+            // `request_user_input_async`: questions posted while Codex keeps working.
+            let questions =
+                question::normalize(item.get("questions").unwrap_or(&Value::Null), "title");
+            if text.trim().is_empty() && questions.is_empty() {
+                return None;
+            }
+            let mut payload = json!({ "text": cap(&text), "phase": item.get("phase") });
+            let summary = if questions.is_empty() {
+                one_line(&text, 200)
+            } else {
+                let d = question::digest(&questions);
+                payload["questions"] = json!(questions);
+                payload["blocking"] = json!(false);
+                format!("Asks: {}", one_line(&d, 190))
+            };
+            Some(ev(EventKind::AssistantMessage, summary, payload))
         }
         "Reasoning" => {
             let text = flatten_text(item.get("summary_text").unwrap_or(&Value::Null));

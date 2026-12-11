@@ -2,6 +2,7 @@
 //! the SQLite store, secret redaction and the attention rules engine.
 
 pub mod brand;
+pub mod question;
 pub mod redact;
 pub mod rules;
 pub mod schema;

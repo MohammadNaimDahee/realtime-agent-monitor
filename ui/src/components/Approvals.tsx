@@ -6,6 +6,7 @@ import type { PendingApproval, Session } from "../types";
 import { sessionTitle } from "../format";
 import { useNow } from "../hooks";
 import { AgentMark, CopyButton, cx } from "./ui";
+import { QuestionForm, readQuestions } from "./Questions";
 
 /** Waiting permission prompts. Polls only while dashboard approvals are switched on. */
 export function usePendingApprovals() {
@@ -32,7 +33,7 @@ function ApprovalCard({ a, session }: { a: PendingApproval; session?: Session })
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState("");
   const decide = useMutation({
-    mutationFn: (body: { decision: "allow" | "deny"; rule?: number; message?: string }) => api.decide(a.id, body),
+    mutationFn: (body: { decision: "allow" | "deny" | "answer"; rule?: number; message?: string; answers?: Record<string, string> }) => api.decide(a.id, body),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["approvals"] });
       void qc.invalidateQueries({ queryKey: keys.attentionOpen });
@@ -43,11 +44,46 @@ function ApprovalCard({ a, session }: { a: PendingApproval; session?: Session })
   const target = describeInput(a.tool, a.input);
   const busy = decide.isPending;
 
+  const questions = a.tool === "AskUserQuestion" ? readQuestions(a.input) : [];
+
   if (decide.isSuccess)
     return (
       <div className="flex items-center gap-2 rounded-xl border border-good/30 bg-good/10 px-4 py-2.5 text-xs text-good-fg">
-        <Check className="size-4" /> {decide.variables?.decision === "deny" ? "Denied." : "Allowed."} The agent carries on.
+        <Check className="size-4" /> {decide.variables?.decision === "deny" ? "Denied." : decide.variables?.decision === "answer" ? "Answer sent." : "Allowed."} The agent carries on.
       </div>
+    );
+
+  const meta = (
+    <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-fg-3">
+      <AgentMark agent={a.agent} size="xs" />
+      <a className="truncate hover:text-fg-2 hover:underline" href={`#/sessions/${encodeURIComponent(a.session_id)}`}>
+        {session ? sessionTitle(session) : a.session_id.slice(0, 8)}
+      </a>
+      <span>·</span>
+      <span className="tabular-nums" title="After this the question goes back to the terminal">
+        {left > 0 ? `${left}s left` : "handing back to the terminal…"}
+      </span>
+    </p>
+  );
+
+  if (questions.length)
+    return (
+      <article className="rounded-xl border border-accent/40 bg-accent/5 shadow-sm">
+        <div className="px-4 pt-3">
+          <p className="text-[13px] font-semibold text-fg">{questions.length > 1 ? `Asking you ${questions.length} questions` : "Asking you a question"}</p>
+          {meta}
+        </div>
+        <div className="px-4 py-3">
+          {gone ? (
+            <p className="text-xs text-fg-3">This question is no longer waiting: it was handed back to the terminal.</p>
+          ) : (
+            <>
+              <QuestionForm questions={questions} busy={busy} onSubmit={(answers) => decide.mutate({ decision: "answer", answers })} />
+              {decide.isError && !gone && <p className="mt-2 text-xs text-crit-fg">Couldn't send your answer. Is FleetPerch running?</p>}
+            </>
+          )}
+        </div>
+      </article>
     );
 
   return (

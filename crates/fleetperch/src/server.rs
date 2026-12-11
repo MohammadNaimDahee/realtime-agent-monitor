@@ -40,6 +40,8 @@ pub struct AppState {
     /// How far back to catch up when an agent is switched back on.
     pub import_days: u64,
     last_notified: Mutex<HashMap<String, i64>>,
+    /// When each session last asked a question (to drop the duplicate Notification hook).
+    last_question: Mutex<HashMap<String, i64>>,
     /// Signalled by `POST /api/shutdown` (`fleetperch stop`).
     pub shutdown: tokio::sync::Notify,
 }
@@ -78,6 +80,7 @@ impl AppState {
             approval_prefs: RwLock::new(approval_prefs),
             adapters: fleetperch_adapters::all(),
             last_notified: Mutex::new(HashMap::new()),
+            last_question: Mutex::new(HashMap::new()),
             shutdown: tokio::sync::Notify::new(),
         }
     }
@@ -884,10 +887,26 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    // Claude Code also sends a "needs your permission" Notification for a prompt we already
-    // hold: don't raise it twice.
+    let is_question = batch.events.iter().any(|e| {
+        e.kind == fleetperch_core::EventKind::PermissionRequest
+            && fleetperch_core::question::questions(&e.payload).is_some()
+    });
+    if is_question {
+        st.last_question
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sid.clone(), now);
+    }
+    // Claude Code also sends a "needs your attention" Notification for a prompt or question we
+    // already show: don't raise it twice.
+    let recent_question = st
+        .last_question
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&sid)
+        .is_some_and(|&t| now - t < 120_000);
     if payload.get("hook_event_name").and_then(Value::as_str) == Some("Notification")
-        && st.approvals.has_session(&sid)
+        && (st.approvals.has_session(&sid) || recent_question)
     {
         batch
             .events
@@ -902,12 +921,14 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
     st.publish(out);
 
     let prefs = st.approval_prefs();
-    let (Some(id), true, true) = (prompt_id, prefs.enabled, approvals::answerable(&payload)) else {
+    let holdable = approvals::answerable(&payload) || approvals::answerable_question(&payload);
+    let (Some(id), true, true) = (prompt_id, prefs.enabled, holdable) else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
     // Hold the prompt for the dashboard. Every path except a user's decision returns no body,
     // and Claude Code then shows its own prompt.
     let wait = std::time::Duration::from_secs(u64::from(prefs.wait_secs()));
+    let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
     let rx = st.approvals.park(PendingView {
         id: id.clone(),
         session_id: sid,
@@ -917,7 +938,7 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
             .and_then(Value::as_str)
             .unwrap_or("tool")
             .to_owned(),
-        input: payload.get("tool_input").cloned().unwrap_or(Value::Null),
+        input: input.clone(),
         suggestions: approvals::suggestions(&payload),
         subagent: payload
             .get("agent_type")
@@ -927,7 +948,7 @@ async fn hook(State(st): State<Shared>, Path(agent): Path<String>, body: Bytes) 
         expires: now + i64::try_from(wait.as_millis()).unwrap_or(i64::MAX),
     });
     match tokio::time::timeout(wait, rx).await {
-        Ok(Ok(decision)) => Ok(Json(decision.claude_output()).into_response()),
+        Ok(Ok(decision)) => Ok(Json(decision.claude_output(&input)).into_response()),
         _ => {
             st.approvals.drop_one(&id);
             Ok(StatusCode::NO_CONTENT.into_response())
@@ -1008,6 +1029,9 @@ struct DecisionRequest {
     rule: Option<usize>,
     #[serde(default)]
     message: Option<String>,
+    /// For "answer": question text → chosen label(s) (comma-joined) or the user's own words.
+    #[serde(default)]
+    answers: Option<Value>,
 }
 
 /// Answer a waiting permission prompt.
@@ -1041,22 +1065,37 @@ async fn decide_approval(
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| format!("Denied from the {} dashboard.", brand::NAME)),
         },
+        "answer" if view.tool == approvals::ASK_TOOL => {
+            let Some(answers) = r
+                .answers
+                .as_ref()
+                .and_then(|a| approvals::validate_answers(&view.input, a))
+            else {
+                return Ok(StatusCode::BAD_REQUEST.into_response());
+            };
+            Decision::Answer { answers }
+        }
         _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
     };
     if st.approvals.decide(&id, decision).is_none() {
         return Ok(StatusCode::GONE.into_response());
     }
     // The alert is handled: move it out of the inbox.
-    let att = format!("{id}#attention.waiting:0");
-    if let Some(a) = with_store(&st, move |s| {
-        s.set_attention_status(&att, fleetperch_core::AttentionStatus::Resolved)
-    })
-    .await?
-    {
-        st.publish(IngestOutcome {
-            attention: vec![a],
-            ..Default::default()
-        });
+    for rule in [
+        "attention.waiting",
+        fleetperch_core::question::QUESTION_RULE,
+    ] {
+        let att = format!("{id}#{rule}:0");
+        if let Some(a) = with_store(&st, move |s| {
+            s.set_attention_status(&att, fleetperch_core::AttentionStatus::Resolved)
+        })
+        .await?
+        {
+            st.publish(IngestOutcome {
+                attention: vec![a],
+                ..Default::default()
+            });
+        }
     }
     Ok(Json(json!({ "ok": true })).into_response())
 }

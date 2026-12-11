@@ -50,12 +50,14 @@ When a session's context grows large, the agent gets slower, costs more per step
 
 ## Will I get a desktop notification?
 
-Yes, on macOS and Linux, so you can keep the dashboard closed. In **Settings → Notifications**:
+Yes, on macOS, Windows and Linux, so you can keep the dashboard closed. Only things that need you pop up; warnings and info stay in the Inbox. In **Settings → Notifications**:
 
-- **When an agent needs you** (on by default): items of High or Critical severity, such as an approval request, a force push or a secrets-file read.
+- **When an agent needs you** (on by default): items of High or Critical severity, such as an approval request, a question, a force push or a secrets-file read.
 - **When an agent finishes its turn** (off by default): handy when you step away while an agent works.
 - **When a session's context gets large:** the /compact reminder above.
 - **Send a test** checks that your system lets the notifications through.
+
+On macOS, notifications come from a small FleetPerch app that FleetPerch keeps in its data folder (`~/.fleetperch/FleetPerch.app`), so they show FleetPerch's name and icon and **clicking one opens the Inbox**. The first one may ask you to allow FleetPerch in **System Settings → Notifications**. On Windows they appear as toasts in the notification center, and on Linux through your desktop's notification service.
 
 Notifications contain the redacted item title and detail, at most one per session every 15 seconds. `fleetperch start --no-notify` turns them off regardless of these settings.
 

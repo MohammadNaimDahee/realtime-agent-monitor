@@ -8,9 +8,14 @@
 
 use crate::util::{cap, flatten_text, i, one_line, own_words, s, strip_injected};
 use crate::{Adapter, SessionTools};
-use fleetperch_core::{parse_ts, Batch, Event, EventKind, SessionPatch, SessionStatus, Usage};
+use fleetperch_core::{
+    parse_ts, question, Batch, Event, EventKind, SessionPatch, SessionStatus, Usage,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+
+/// Claude Code's tool for asking the user multiple-choice questions.
+pub const ASK_TOOL: &str = "AskUserQuestion";
 
 pub const ID: &str = "claude-code";
 
@@ -668,6 +673,28 @@ fn parse_hook(p: &Value, now: i64) -> Batch {
                     json!({ "message": message }),
                 ));
             }
+        }
+        // A question (AskUserQuestion) arrives as PreToolUse and, when nothing answered it
+        // there, again as PermissionRequest: both map to one event with the same id.
+        "PreToolUse" | "PermissionRequest" if s(p, "tool_name") == Some(ASK_TOOL) => {
+            let input = p.get("tool_input").cloned().unwrap_or(Value::Null);
+            let raw = input.get("questions").cloned().unwrap_or(Value::Null);
+            let questions = question::normalize(&raw, "question");
+            let key = fleetperch_core::fnv64(raw.to_string().as_bytes());
+            let summary = if questions.is_empty() {
+                "Asking you a question".to_owned()
+            } else {
+                format!("Asks: {}", one_line(&question::digest(&questions), 190))
+            };
+            b.events.push(Event::new(
+                format!("cc:ask:{sid}:{key:x}"),
+                sid,
+                ID,
+                now,
+                EventKind::PermissionRequest,
+                summary,
+                json!({ "tool": ASK_TOOL, "questions": questions, "blocking": true }),
+            ));
         }
         "PermissionRequest" => {
             let tool = s(p, "tool_name").unwrap_or("a tool");

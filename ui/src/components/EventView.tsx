@@ -22,6 +22,7 @@ import { api, keys } from "../api";
 import type { AgentEvent, EventKind } from "../types";
 import { clock, clockSec, KIND_LABEL, str } from "../format";
 import { CopyButton, cx, SeverityBadge, Tag } from "./ui";
+import { QuestionList, readQuestions } from "./Questions";
 
 const ICON: Partial<Record<EventKind, { I: typeof User; c: string }>> = {
   prompt: { I: User, c: "text-accent-fg" },
@@ -111,9 +112,11 @@ export function EventDetail({ id, className }: { id: string; className?: string 
   if (!q.data) return <div className="px-9 pb-3 text-xs text-crit-fg">Couldn't load this event.</div>;
   const { event: ev, result } = q.data;
   const p = ev.payload;
+  const questions = readQuestions(p);
   return (
     <div className={cx("animate-in space-y-2 text-[13px]", className ?? "px-2 pb-2.5 pl-8")}>
       {(() => {
+        if (questions.length) return <QuestionList questions={questions} agent={ev.agent} blocking={p.blocking !== false} />;
         switch (ev.kind) {
           case "prompt":
           case "assistant_message":
@@ -148,7 +151,7 @@ export function EventDetail({ id, className }: { id: string; className?: string 
         }
       })()}
       <div className="text-[10px] text-fg-3 tabular-nums">
-        {clockSec(ev.ts)} · {KIND_LABEL[ev.kind]}
+        {clockSec(ev.ts)} · {questions.length ? "Question" : KIND_LABEL[ev.kind]}
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 //! Built-in attention rules. Precision over recall: a noisy inbox gets ignored.
 //! (User-defined YAML rules come later; see the `attention-rule` skill.)
 
+use crate::question;
 use crate::schema::{Event, EventKind, Severity};
 use regex::Regex;
 use serde_json::Value;
@@ -139,6 +140,12 @@ impl RulesEngine {
     pub fn evaluate(&mut self, ev: &Event) -> Vec<RuleHit> {
         let mut hits = Vec::new();
         match ev.kind {
+            EventKind::PermissionRequest if question::questions(&ev.payload).is_some() => {
+                hits.push(question_hit(ev, true));
+            }
+            EventKind::AssistantMessage if question::questions(&ev.payload).is_some() => {
+                hits.push(question_hit(ev, question::blocking(&ev.payload)));
+            }
             EventKind::PermissionRequest => hits.push(RuleHit {
                 rule_id: "attention.waiting",
                 severity: Severity::High,
@@ -215,6 +222,31 @@ impl RulesEngine {
             detail: ev.summary.clone(),
             auto_resolve: false,
         })
+    }
+}
+
+/// A question for the user: high (notifies) when the agent waits on it, otherwise inbox only.
+fn question_hit(ev: &Event, blocking: bool) -> RuleHit {
+    let detail = question::questions(&ev.payload)
+        .map(|q| question::digest(q))
+        .unwrap_or_default();
+    if blocking {
+        RuleHit {
+            rule_id: question::QUESTION_RULE,
+            severity: Severity::High,
+            title: "Asking you a question".into(),
+            detail,
+            auto_resolve: true,
+        }
+    } else {
+        RuleHit {
+            rule_id: question::ASYNC_QUESTION_RULE,
+            severity: Severity::Warn,
+            title: "Asked you a question".into(),
+            detail,
+            // The agent keeps working, so activity says nothing; the next prompt clears it.
+            auto_resolve: false,
+        }
     }
 }
 

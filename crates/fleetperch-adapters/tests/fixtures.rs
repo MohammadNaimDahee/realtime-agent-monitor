@@ -93,10 +93,38 @@ fn codex_rollout() {
             CommandExec,
             Usage,
             AssistantMessage,
+            AssistantMessage,
             PermissionRequest,
+            ToolResult,
             Idle
         ]
     );
+    // Questions: the async one is a message with `blocking: false`; the blocking one waits
+    // and is cleared by its answer.
+    let asked = |blocking: bool| {
+        b.events
+            .iter()
+            .find(|e| e.payload.get("blocking") == Some(&serde_json::json!(blocking)))
+            .expect("question event")
+    };
+    assert_eq!(asked(false).kind, AssistantMessage);
+    assert_eq!(
+        asked(false).payload["questions"][0]["options"][1]["label"],
+        "Log in"
+    );
+    let ask = asked(true);
+    assert_eq!(ask.kind, PermissionRequest);
+    assert_eq!(
+        ask.summary,
+        "Asks: Which form style? (Inline (Recommended) / Stacked)"
+    );
+    assert_eq!(ask.payload["questions"][0]["id"], "q1");
+    let answered = b
+        .events
+        .iter()
+        .find(|e| e.kind == ToolResult)
+        .expect("answer");
+    assert_eq!(answered.parent_id.as_deref(), Some(ask.id.as_str()));
     let sid = "22222222-2222-4222-8222-222222222222";
     assert!(b.events.iter().all(|e| e.session_id == sid));
     let cmd = &b.events[2];
@@ -186,4 +214,25 @@ fn claude_hooks() {
         stop.sessions[0].status,
         Some(fleetperch_core::SessionStatus::Idle)
     );
+}
+
+#[test]
+fn claude_question_hooks_map_to_one_event() {
+    use fleetperch_adapters::claude_code::ClaudeCode;
+    let input = serde_json::json!({ "questions": [{ "question": "Which DB?", "header": "DB",
+        "multiSelect": false, "options": [{ "label": "Postgres", "description": "relational" }, { "label": "SQLite" }] }] });
+    let hook = |event: &str, now: i64| {
+        ClaudeCode::default().handle_hook(
+            &serde_json::json!({ "hook_event_name": event, "session_id": "s1",
+                "tool_name": "AskUserQuestion", "tool_input": input }),
+            now,
+        )
+    };
+    let pre = hook("PreToolUse", 1_000);
+    let perm = hook("PermissionRequest", 2_000);
+    assert_eq!(pre.events.len(), 1);
+    assert_eq!(pre.events[0].id, perm.events[0].id, "deduplicated by id");
+    assert_eq!(pre.events[0].kind, EventKind::PermissionRequest);
+    assert_eq!(pre.events[0].summary, "Asks: Which DB? (Postgres / SQLite)");
+    assert_eq!(pre.events[0].payload["questions"][0]["header"], "DB");
 }

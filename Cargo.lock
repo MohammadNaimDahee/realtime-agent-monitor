@@ -644,7 +644,7 @@ checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "fleetperch"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axoupdater",
@@ -654,6 +654,7 @@ dependencies = [
  "fleetperch-adapters",
  "fleetperch-core",
  "getrandom 0.3.4",
+ "mac-notification-sys",
  "mime_guess",
  "notify",
  "notify-rust",
@@ -667,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "fleetperch-adapters"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dirs",
  "fleetperch-core",
@@ -678,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "fleetperch-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",

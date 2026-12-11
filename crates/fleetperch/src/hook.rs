@@ -42,12 +42,7 @@ fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result
     stream.set_write_timeout(Some(Duration::from_millis(500)))?;
     let is_prompt = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
-        .and_then(|v| {
-            v.get("hook_event_name")?
-                .as_str()
-                .map(|e| e == "PermissionRequest")
-        })
-        .unwrap_or(false);
+        .is_some_and(|v| waits_for_answer(&v));
     stream.set_read_timeout(Some(if is_prompt {
         PROMPT_READ_TIMEOUT
     } else {
@@ -77,6 +72,18 @@ fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result
     Ok(())
 }
 
+/// Prompts the dashboard may answer: permission prompts, and Claude Code's questions (which
+/// reach the `PreToolUse` hook before they are shown).
+fn waits_for_answer(v: &serde_json::Value) -> bool {
+    match v.get("hook_event_name").and_then(|e| e.as_str()) {
+        Some("PermissionRequest") => true,
+        Some("PreToolUse") => {
+            v.get("tool_name").and_then(|t| t.as_str()) == Some(crate::approvals::ASK_TOOL)
+        }
+        _ => false,
+    }
+}
+
 /// The decision JSON in a `200 OK` response from the daemon, if it holds one.
 fn decision_from_response(resp: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(resp).ok()?;
@@ -85,7 +92,10 @@ fn decision_from_response(resp: &[u8]) -> Option<String> {
         return None;
     }
     let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
-    v.get("hookSpecificOutput")?.get("decision")?;
+    let out = v.get("hookSpecificOutput")?;
+    if out.get("decision").is_none() && out.get("permissionDecision").is_none() {
+        return None;
+    }
     serde_json::to_string(&v).ok()
 }
 
@@ -106,5 +116,24 @@ mod tests {
             None
         );
         assert_eq!(decision_from_response(b"garbage"), None);
+        let answer = b"HTTP/1.1 200 OK\r\n\r\n{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"updatedInput\":{}}}";
+        assert!(decision_from_response(answer).is_some());
+    }
+
+    #[test]
+    fn waits_only_for_prompts_and_questions() {
+        use serde_json::json;
+        assert!(super::waits_for_answer(
+            &json!({ "hook_event_name": "PermissionRequest" })
+        ));
+        assert!(super::waits_for_answer(
+            &json!({ "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion" })
+        ));
+        assert!(!super::waits_for_answer(
+            &json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash" })
+        ));
+        assert!(!super::waits_for_answer(
+            &json!({ "hook_event_name": "Stop" })
+        ));
     }
 }

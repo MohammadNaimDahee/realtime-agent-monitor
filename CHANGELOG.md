@@ -2,15 +2,25 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.2.1 - 2026-12-11
+
+Run `fleetperch init` after updating: it adds one Claude Code hook for questions.
 
 ### Added
 
+- **Answer Claude Code's questions from the dashboard.** When Claude asks you something (`AskUserQuestion`), the Inbox shows the question with its options. Pick one or more, or answer in your own words, and the answer goes straight back to Claude. Uses the same "Answer from the dashboard" switch and wait time as permission prompts; if you don't answer, Claude asks in the terminal as usual.
+- **Codex questions in the Inbox.** When Codex asks you something (`request_user_input`), the Inbox shows the question and its options, and the item clears once you answer in Codex. Questions Codex posts while it keeps working are listed as warnings and clear with your next message.
 - Desktop notifications on Windows (native toasts).
+- macOS notifications now come from FleetPerch itself, with its name and icon. Clicking one opens the dashboard's Inbox; before, it opened Script Editor.
 
 ### Changed
 
-- On Linux, notifications go straight to the desktop's notification service over D-Bus, so `notify-send` no longer has to be installed. `notify-send` remains the fallback.
+- Desktop notifications are for things that need you: approvals, questions, risky commands, secret files and the /compact reminder. Warnings and info stay in the Inbox.
+- On Linux, notifications go straight to the desktop's notification service over D-Bus, so `notify-send` no longer has to be installed (it remains the fallback), and they show FleetPerch's icon.
+
+### Fixed
+
+- A question in Claude Code showed as "Wants to use AskUserQuestion" with only Resolve and Dismiss, and Codex's non-blocking questions were shown as approvals.
 
 ## 0.2.0 - 2026-12-10
 

@@ -531,16 +531,16 @@ function ApprovalsCard({ d }: { d: SettingsData }) {
   const fmt = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : `${s / 60} minutes`);
   return (
     <Card id="set-approvals" className="scroll-mt-4">
-      <CardHeader icon={<Hand className="size-4" />} title="Approvals" subtitle="Answer Claude Code's permission prompts here instead of in the terminal." />
+      <CardHeader icon={<Hand className="size-4" />} title="Approvals" subtitle="Answer Claude Code's permission prompts and questions here instead of in the terminal." />
       {!a.hook_installed && (
         <p className="mx-4 mb-2 rounded-md bg-warn/10 px-3 py-2 text-xs text-warn-fg">
-          Needs one Claude Code hook. Run <code className="font-mono">fleetperch init</code> in a terminal: it shows the change and asks before writing it. Then start a new Claude Code session.
+          Needs Claude Code hooks that this version adds or changes. Run <code className="font-mono">fleetperch init</code> in a terminal: it shows the change and asks before writing it. Then start a new Claude Code session.
         </p>
       )}
       <div className="divide-y divide-line border-t border-line">
         <NotifyRow
-          title="Answer permission prompts from the dashboard"
-          meta="When Claude Code asks for permission, the request shows in the Inbox and on the session with Allow and Deny. Nothing is ever allowed automatically."
+          title="Answer prompts and questions from the dashboard"
+          meta="When Claude Code asks for permission, the request shows in the Inbox and on the session with Allow and Deny. When it asks you a question, you can pick an option or answer in your own words. Nothing is ever allowed or answered automatically."
           checked={a.enabled}
           busy={change.isPending}
           onChange={(v) => change.mutate({ enabled: v })}
@@ -566,9 +566,9 @@ function ApprovalsCard({ d }: { d: SettingsData }) {
         </div>
       </div>
       <ul className="space-y-1.5 border-t border-line px-4 py-3 text-xs text-fg-2">
-        <Check>If you don't answer in time, or FleetPerch isn't running, Claude Code asks in the terminal. Answering there clears it here.</Check>
+        <Check>If you don't answer in time, or FleetPerch isn't running, Claude Code asks in the terminal. While a prompt waits here, the terminal shows it only after the wait. Answering there clears it here.</Check>
         <Check>"Always allow" buttons add the rule Claude Code itself suggests, the same as choosing it in the terminal.</Check>
-        <Check>Questions to you (AskUserQuestion, plan approval) always stay in the terminal.</Check>
+        <Check>Plan approval always stays in the terminal. Codex questions show in the Inbox with their options, but you answer them in Codex: it doesn't let other apps answer.</Check>
       </ul>
       {change.isError && <p className="px-4 pb-3 text-xs text-crit-fg">Couldn't save. Is the FleetPerch daemon running?</p>}
     </Card>
@@ -604,12 +604,12 @@ function NotificationsCard({ d }: { d: SettingsData }) {
           FleetPerch was started with <code>--no-notify</code>, so nothing is shown until it is restarted without it. Your choices below are still saved.
         </p>
       )}
-      {test.isSuccess && <p className="mx-4 mb-2 text-xs text-good-fg">Test sent. If nothing appeared, check your system's notification settings: allow Script Editor on macOS, allow Windows PowerShell and turn off Do not disturb on Windows, and turn off Do Not Disturb on Linux.</p>}
+      {test.isSuccess && <p className="mx-4 mb-2 text-xs text-good-fg">Test sent. If nothing appeared, check your system's notification settings: allow FleetPerch on macOS, allow Windows PowerShell and turn off Do not disturb on Windows, and turn off Do Not Disturb on Linux.</p>}
       {test.isError && <p className="mx-4 mb-2 text-xs text-crit-fg">Couldn't send a test notification.</p>}
       <div className="divide-y divide-line border-t border-line">
         <NotifyRow
           title="When an agent needs you"
-          meta="Waiting for your approval, risky commands (force push, recursive delete, curl | sh …) and secret-file access."
+          meta="Waiting for your approval or an answer, risky commands (force push, recursive delete, curl | sh …), secret-file access, and the /compact reminder. Warnings and info stay in the Inbox."
           checked={n.enabled}
           busy={change.isPending}
           onChange={(v) => change.mutate({ enabled: v })}

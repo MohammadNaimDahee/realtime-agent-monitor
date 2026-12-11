@@ -68,7 +68,7 @@ export const api = {
   testNotification: () => post<{ ok: boolean }>("/api/notifications/test"),
   approvals: () => get<PendingApproval[]>("/api/approvals"),
   /** Answer a waiting permission prompt. `rule`: index of a suggested rule to remember. */
-  decide: (id: string, body: { decision: "allow" | "deny"; rule?: number; message?: string }) => post<{ ok: boolean }>(`/api/approvals/${enc(id)}`, body),
+  decide: (id: string, body: { decision: "allow" | "deny" | "answer"; rule?: number; message?: string; answers?: Record<string, string> }) => post<{ ok: boolean }>(`/api/approvals/${enc(id)}`, body),
   setApprovalPrefs: (change: Partial<Pick<ApprovalSettings, "enabled" | "wait_secs">>) => post<ApprovalSettings>("/api/approvals/settings", change),
   /** Monitor (`true`) or stop monitoring an agent, subagent (`agent/name`), project folder, model or session. */
   setScope: (kind: ScopeKind, value: string, monitored: boolean, project?: string) => post<unknown>("/api/scope", { kind, value, monitored, project }),
