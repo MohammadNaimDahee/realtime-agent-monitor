@@ -11,10 +11,17 @@ use fleetperch_core::brand;
 use std::path::{Path, PathBuf};
 
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
+/// winget package identifier. Keep in sync with packaging/winget/.
+const WINGET_ID: &str = "FleetPerch.FleetPerch";
+/// npm package name. Keep in sync with `npm-scope`/`npm-package` in dist-workspace.toml.
+const NPM_PACKAGE: &str = "fleetperch";
 
 #[derive(Debug, PartialEq)]
 enum InstallKind {
     Homebrew,
+    Scoop,
+    Winget,
+    Npm,
     Source,
     /// Has an install receipt from the release installer.
     Installer,
@@ -26,10 +33,25 @@ fn has(path: &Path, part: &str) -> bool {
     path.components().any(|c| c.as_os_str() == part)
 }
 
+/// Case-insensitive `has`, for Windows paths.
+fn has_ci(path: &Path, part: &str) -> bool {
+    path.components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(part))
+}
+
 fn install_kind(exe: &Path, has_receipt: bool) -> InstallKind {
     let s = exe.to_string_lossy();
     if has(exe, "Cellar") || s.starts_with("/opt/homebrew/") || s.contains("/linuxbrew/") {
         InstallKind::Homebrew
+    } else if has_ci(exe, "scoop") && has_ci(exe, "apps") {
+        // <root>\apps\fleetperch\<ver>\fleetperch.exe
+        InstallKind::Scoop
+    } else if has_ci(exe, "WinGet") && has_ci(exe, "Packages") {
+        // %LOCALAPPDATA%\Microsoft\WinGet\Packages\<id>_<source>\fleetperch.exe (portable)
+        InstallKind::Winget
+    } else if has(exe, "node_modules") && has(exe, ".bin_real") {
+        // The dist npm wrapper downloads the binary into <pkg>/node_modules/.bin_real/.
+        InstallKind::Npm
     } else if has(exe, "target") && (has(exe, "release") || has(exe, "debug")) {
         InstallKind::Source
     } else if has_receipt {
@@ -55,6 +77,18 @@ pub fn run(data_dir: Option<&PathBuf>, check_only: bool, yes: bool) -> Result<()
         InstallKind::Installer => {}
         InstallKind::Homebrew => {
             println!("{} {current} was installed with Homebrew. Update it with:\n\n  brew upgrade {}\n  {} restart", brand::NAME, brand::BIN, brand::BIN);
+            return Ok(());
+        }
+        InstallKind::Scoop => {
+            println!("{} {current} was installed with Scoop. Update it with:\n\n  scoop update {}\n  {} restart", brand::NAME, brand::BIN, brand::BIN);
+            return Ok(());
+        }
+        InstallKind::Winget => {
+            println!("{} {current} was installed with winget. Update it with:\n\n  winget upgrade --id {WINGET_ID}\n  {} restart", brand::NAME, brand::BIN);
+            return Ok(());
+        }
+        InstallKind::Npm => {
+            println!("{} {current} was installed with npm. Update it with:\n\n  npm install -g {NPM_PACKAGE}@latest\n  {} restart", brand::NAME, brand::BIN);
             return Ok(());
         }
         InstallKind::Source => {
@@ -174,5 +208,26 @@ mod tests {
             InstallKind::Cargo
         );
         assert_eq!(k("/usr/local/bin/fleetperch", false), InstallKind::Unknown);
+        assert_eq!(
+            k(
+                "/c/Users/me/scoop/apps/fleetperch/0.2.1/fleetperch.exe",
+                false
+            ),
+            InstallKind::Scoop
+        );
+        assert_eq!(
+            k(
+                "/c/Users/me/AppData/Local/Microsoft/WinGet/Packages/FleetPerch.FleetPerch_Microsoft.Winget.Source_8wekyb3d8bbwe/fleetperch.exe",
+                false
+            ),
+            InstallKind::Winget
+        );
+        assert_eq!(
+            k(
+                "/usr/local/lib/node_modules/fleetperch/node_modules/.bin_real/fleetperch",
+                false
+            ),
+            InstallKind::Npm
+        );
     }
 }

@@ -38,10 +38,82 @@ install-updater = false
 # `dist build`. Path is relative to .github/workflows/.
 github-build-setup = "../build-setup.yml"
 
+# ===========================================================================
+# DISABLED CHANNELS AND SIGNING: each block below was checked with dist 0.34.0
+# (`dist generate` + `dist plan`). Step-by-step in RELEASING.md.
+#
+# To switch one on: create its secrets FIRST, uncomment it (merge `installers`
+# and `publish-jobs` into ONE list each: TOML allows a key only once), then run
+#   dist generate && dist plan --tag=vX.Y.Z
+# and commit dist-workspace.toml together with the regenerated v-release.yml.
+# `dist plan` (and so every PR and release run) FAILS if the two are out of sync.
+#
+# Every publish job (homebrew, npm, ./notarize-macos) must succeed before the
+# `announce` job runs, and ssl.com/Azure signing must succeed before `host`
+# uploads anything. A missing secret therefore blocks the release; it never
+# publishes half-configured.
+#
+# Combined example with every channel on:
+#   installers = ["shell", "powershell", "homebrew", "npm"]
+#   publish-jobs = ["homebrew", "npm", "./notarize-macos"]
+# ===========================================================================
+
 # --- Homebrew (disabled) ---------------------------------------------------
-# To enable, once MohammadNaimDahee/homebrew-tap exists and the repo secret
-# HOMEBREW_TAP_TOKEN (fine-grained PAT, contents:write on the tap only) is set:
+# Needs: the public repo MohammadNaimDahee/homebrew-tap, and the repo secret
+# HOMEBREW_TAP_TOKEN (fine-grained PAT, Contents: read and write on the tap only).
+# Adds fleetperch.rb to the release and a `publish-homebrew-formula` job that
+# commits it to the tap. Users: brew install MohammadNaimDahee/tap/fleetperch
 #   installers = ["shell", "powershell", "homebrew"]
 #   tap = "MohammadNaimDahee/homebrew-tap"
 #   publish-jobs = ["homebrew"]
-# then run `dist generate` and commit the updated v-release.yml.
+
+# --- npm wrapper (disabled) ------------------------------------------------
+# DECISION NEEDED: the package name (availability can't be checked offline).
+#   A) unscoped "fleetperch" (recommended): `npx fleetperch`, `npm i -g fleetperch`.
+#      Leave npm-scope unset; npm-package defaults to the crate name.
+#   B) scoped "@fleetperch/cli": needs the npm org "fleetperch";
+#      users run `npx @fleetperch/cli`.
+#        npm-scope = "@fleetperch"
+#        npm-package = "cli"
+# If you pick B, also update NPM_PACKAGE in crates/fleetperch/src/update.rs.
+#
+# Stage 1 (publishes nothing to npm; safe without any secret): add "npm" to
+# `installers`. The release then carries fleetperch-npm-package.tar.gz, which you
+# can test with `npm i -g ./fleetperch-npm-package.tar.gz`. v-release.yml does
+# not change.
+#   installers = ["shell", "powershell", "npm"]
+# Stage 2 (publishes to registry.npmjs.org): needs the repo secret NPM_TOKEN
+# (npm granular access token, read and write, limited to this package).
+#   publish-jobs = ["npm"]
+
+# --- Supply chain (disabled) -----------------------------------------------
+# GitHub build provenance attestations for every archive (no secret; uses the
+# workflow's OIDC token) and a CycloneDX SBOM (fleetperch.cdx.xml) in the release.
+# Verify with: gh attestation verify <file> --repo MohammadNaimDahee/realtime-agent-monitor
+#   github-attestations = true
+#   cargo-cyclonedx = true
+
+# --- macOS code signing (disabled) -----------------------------------------
+# Safe to switch on before the secrets exist: without them dist only warns and
+# ships unsigned binaries. Needs a "Developer ID Application" certificate and the
+# repo secrets CODESIGN_CERTIFICATE (base64 .p12), CODESIGN_CERTIFICATE_PASSWORD,
+# CODESIGN_IDENTITY. The hardened runtime is set in .github/build-setup.yml.
+#   macos-sign = true
+# Notarization (dist has none built in): add the custom job, which needs
+# APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER, or APPLE_ID + APPLE_TEAM_ID +
+# APPLE_PASSWORD (see .github/workflows/notarize-macos.yml):
+#   publish-jobs = ["./notarize-macos"]
+
+# --- Windows code signing (disabled; pick ONE, never both) -----------------
+# NOT safe without secrets: signing failures block the release.
+# Option 1, SSL.com eSigner. Secrets: SSLDOTCOM_USERNAME, SSLDOTCOM_PASSWORD,
+# SSLDOTCOM_TOTP_SECRET, SSLDOTCOM_CREDENTIAL_ID. ("test" = SSL.com sandbox.)
+#   ssldotcom-windows-sign = "prod"
+# Option 2, Azure Artifact Signing (formerly Trusted Signing). Secrets:
+# AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC, no password), plus
+# a GitHub environment named "release". The values below are placeholders.
+# Put this table at the very end of the file (after every [dist] key):
+#   [dist.azure-windows-sign]
+#   endpoint = "https://eus.codesigning.azure.net/"
+#   account-name = "<your signing account>"
+#   certificate-profile-name = "<your public-trust certificate profile>"

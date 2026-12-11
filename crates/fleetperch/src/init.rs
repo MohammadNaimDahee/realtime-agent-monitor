@@ -3,6 +3,7 @@
 
 pub mod copilot;
 
+use crate::paths;
 use anyhow::{Context, Result};
 use fleetperch_core::brand;
 use serde_json::{json, Map, Value};
@@ -107,10 +108,9 @@ pub fn hooks_state() -> HooksState {
     if !ours {
         return HooksState::NotInstalled;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = hook_exe() else {
         return HooksState::Current;
     };
-    let exe = exe.canonicalize().unwrap_or(exe);
     let command = format!("\"{}\" hook claude-code", exe.display());
     if add_claude_hooks(settings.clone(), &command) == settings {
         HooksState::Current
@@ -126,10 +126,12 @@ pub fn claude_settings_path() -> Option<PathBuf> {
         .map(|d| d.join("settings.json"))
 }
 
-/// The binary hooks should run: this one, by its canonical path.
+/// The binary hooks should run: this one, by its canonical path, mapped to the
+/// package manager's stable link (Homebrew `bin/`, Scoop `current/`) so hooks keep
+/// working after `brew upgrade` or `scoop update` deletes the old version's directory.
 fn hook_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locating the fleetperch binary")?;
-    Ok(exe.canonicalize().unwrap_or(exe))
+    Ok(paths::stable_exe(&exe.canonicalize().unwrap_or(exe)))
 }
 
 /// Say so once per `init` when the hooks would point at a `cargo build` output.
@@ -373,9 +375,7 @@ fn check_claude() -> Result<()> {
     if !ours {
         return Ok(());
     }
-    let exe = std::env::current_exe().context("locating the fleetperch binary")?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    let command = format!("\"{}\" hook claude-code", exe.display());
+    let command = format!("\"{}\" hook claude-code", hook_exe()?.display());
     if add_claude_hooks(before.clone(), &command) != before {
         println!(
             "This version changes {}'s Claude Code hooks. Run `{} init` to review and apply the change.",

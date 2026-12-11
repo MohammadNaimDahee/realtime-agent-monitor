@@ -20,6 +20,8 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 
 - `fleetperch start` exits cleanly when FleetPerch is already running.
 - `restart` and `update` restart through the login service when it runs FleetPerch.
+- `fleetperch update` recognizes Scoop, winget and npm installs and prints the right upgrade command instead of trying to replace a file the package manager owns.
+- Agent hooks written by `fleetperch init` point at Homebrew's `bin/fleetperch` link (and Scoop's `current` folder) rather than the versioned folder, so they keep working after `brew upgrade` or `scoop update`.
 
 ## 0.2.1 - 2026-12-11
 

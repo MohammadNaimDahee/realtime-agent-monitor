@@ -141,6 +141,9 @@ jobs:
         run: "pnpm -C ui install --frozen-lockfile"
       - name: "Build dashboard (embedded into the binary)"
         run: "pnpm -C ui build"
+      - name: "Use the hardened runtime when signing macOS binaries"
+        if: "runner.os == 'macOS'"
+        run: "echo \"CODESIGN_OPTIONS=runtime\" >> \"$GITHUB_ENV\""
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest
