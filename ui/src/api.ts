@@ -20,32 +20,38 @@ import type {
   RemoteNotificationChange,
   RemoteNotificationSettings,
 } from "./types";
+import { markSignedOut } from "./auth";
 
-/** Per-install token, injected by the daemon into the served page. Needed for POSTs. */
-function token(): string {
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="fleetperch-token"]');
-  return meta?.content ?? (import.meta.env.VITE_FLEETPERCH_TOKEN as string | undefined) ?? "";
+/**
+ * Every request is authorized by the dashboard cookie (HttpOnly, SameSite=Strict) that
+ * `fleetperch open` sets; the page never sees a secret. A 401 means the cookie is missing or
+ * stale, and the app switches to the "open with `fleetperch open`" page.
+ */
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const res = await fetch(path, { ...init, credentials: "same-origin" });
+  if (res.status === 401) markSignedOut();
+  return res;
 }
 
 async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: { accept: "application/json" } });
+  const res = await request(path, { headers: { accept: "application/json" } });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return (await res.json()) as T;
 }
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { "x-fleetperch-token": token() };
+  const headers: Record<string, string> = {};
   if (body !== undefined) headers["content-type"] = "application/json";
-  const res = await fetch(path, { method: "POST", headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await request(path, { method: "POST", headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return (await res.json()) as T;
 }
 
 /** Like `post`, but a failed request throws the daemon's own `{ error }` message when it sent one. */
 async function postExplained<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await request(path, {
     method: "POST",
-    headers: { "x-fleetperch-token": token(), "content-type": "application/json" },
+    headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!res.ok) {

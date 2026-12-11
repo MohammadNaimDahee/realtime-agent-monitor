@@ -27,25 +27,58 @@ pub fn ensure_data_dir(override_dir: Option<&PathBuf>) -> Result<PathBuf> {
     Ok(d)
 }
 
-/// Per-install secret protecting mutating endpoints. Created on first use, readable only by the user.
-pub fn load_or_create_token(dir: &std::path::Path) -> Result<String> {
-    let p = dir.join("token");
+/// File holding the per-install access token (sent as a header by hooks, the CLI and the TUI).
+pub const TOKEN_FILE: &str = "token";
+/// File holding the dashboard cookie's value. Separate from the token so the browser never
+/// holds the credential hooks use, and so either can be replaced on its own.
+pub const UI_SECRET_FILE: &str = "ui-secret";
+
+/// Per-install access token. Created on first use, readable only by the user.
+pub fn load_or_create_token(dir: &Path) -> Result<String> {
+    load_or_create_secret(dir, TOKEN_FILE, 24)
+}
+
+/// Per-install value of the dashboard cookie. Kept on disk so cookies survive restarts.
+pub fn load_or_create_ui_secret(dir: &Path) -> Result<String> {
+    load_or_create_secret(dir, UI_SECRET_FILE, 32)
+}
+
+/// Read `dir/name`, or create it with `bytes` random bytes (hex) and mode 0600.
+fn load_or_create_secret(dir: &Path, name: &str, bytes: usize) -> Result<String> {
+    let p = dir.join(name);
     if let Ok(t) = std::fs::read_to_string(&p) {
         let t = t.trim().to_owned();
         if t.len() >= 32 {
             return Ok(t);
         }
     }
-    let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random: {e}"))?;
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(&p, &token)?;
+    let secret = random_hex(bytes)?;
+    let tmp = dir.join(format!("{name}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600); // never readable by others, not even briefly
     }
-    Ok(token)
+    {
+        use std::io::Write as _;
+        let mut f = opts
+            .open(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
+        f.write_all(secret.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &p).with_context(|| format!("writing {}", p.display()))?;
+    Ok(secret)
+}
+
+/// `n` bytes from the OS random source, hex-encoded.
+pub fn random_hex(n: usize) -> Result<String> {
+    let mut bytes = vec![0u8; n];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Written by the running daemon so `fleetperch hook` knows where to send events.
@@ -61,14 +94,14 @@ pub struct DaemonInfo {
     pub no_notify: bool,
 }
 
-pub fn write_daemon_info(dir: &std::path::Path, info: &DaemonInfo) -> Result<()> {
+pub fn write_daemon_info(dir: &Path, info: &DaemonInfo) -> Result<()> {
     let tmp = dir.join("daemon.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec(info)?)?;
     std::fs::rename(tmp, dir.join("daemon.json"))?;
     Ok(())
 }
 
-pub fn read_daemon_info(dir: &std::path::Path) -> Option<DaemonInfo> {
+pub fn read_daemon_info(dir: &Path) -> Option<DaemonInfo> {
     serde_json::from_slice(&std::fs::read(dir.join("daemon.json")).ok()?).ok()
 }
 
@@ -120,6 +153,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn secrets_are_created_once_private_and_distinct() {
+        let dir = scratch("secrets");
+        let token = load_or_create_token(&dir).unwrap();
+        let ui = load_or_create_ui_secret(&dir).unwrap();
+        assert_eq!(token.len(), 48);
+        assert_eq!(ui.len(), 64);
+        assert_ne!(token, ui);
+        // Stable across calls (and so across daemon restarts).
+        assert_eq!(load_or_create_ui_secret(&dir).unwrap(), ui);
+        assert_eq!(load_or_create_token(&dir).unwrap(), token);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in [TOKEN_FILE, UI_SECRET_FILE] {
+                let mode = std::fs::metadata(dir.join(f)).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{f}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

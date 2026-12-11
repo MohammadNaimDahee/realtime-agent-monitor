@@ -1,10 +1,11 @@
 //! Local HTTP + WebSocket server. Bound to 127.0.0.1 only.
-//! Defenses: Host allow-list (DNS rebinding), Origin check (cross-site requests),
-//! per-install token for mutating endpoints (injected into the served dashboard page).
+//! Defenses: Host allow-list (DNS rebinding), Origin check (cross-site requests), and
+//! authentication on every `/api` and `/ws` request: the per-install token header (programs) or
+//! the dashboard cookie (browsers, see [`crate::auth`]).
 
 use crate::approvals::{self, ApprovalPrefs, Approvals, Decision, PendingView};
 use crate::tailer::lock;
-use crate::{desktop_notify, export, otlp, remote_notify, ui};
+use crate::{auth, desktop_notify, export, otlp, remote_notify, ui};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::DefaultBodyLimit;
@@ -28,6 +29,10 @@ pub struct AppState {
     pub store: Arc<Mutex<Store>>,
     pub live: broadcast::Sender<Arc<str>>,
     pub token: String,
+    /// Value of the dashboard cookie (see [`crate::auth`]).
+    pub ui_secret: String,
+    /// One-time sign-in links handed out by `fleetperch open`.
+    pub nonces: auth::Nonces,
     pub port: u16,
     /// `false` when started with `--no-notify`: overrides the user's preference.
     pub notify_allowed: bool,
@@ -59,6 +64,7 @@ impl AppState {
     pub fn new(
         store: Arc<Mutex<Store>>,
         token: String,
+        ui_secret: String,
         port: u16,
         notify: bool,
         import_days: u64,
@@ -85,6 +91,8 @@ impl AppState {
             store,
             live,
             token,
+            ui_secret,
+            nonces: auth::Nonces::default(),
             port,
             notify_allowed: notify,
             notify_prefs: RwLock::new(notify_prefs),
@@ -217,6 +225,8 @@ impl AppState {
 pub fn router(state: Shared) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/auth/link", post(auth::link))
+        .route("/auth/check", get(auth::check))
         .route("/shutdown", post(shutdown))
         .route("/sessions", get(sessions))
         .route("/sessions/{id}", get(session))
@@ -260,13 +270,16 @@ pub fn router(state: Shared) -> Router {
         .nest("/api", api)
         .nest("/v1", otlp)
         .route("/ws", get(ws))
+        .route("/auth", get(auth::sign_in))
         .fallback(ui::serve)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
 
-/// Reject requests whose Host is not us (DNS rebinding) or whose Origin is foreign (CSRF),
-/// and require the token on every non-GET request.
+/// Reject requests whose Host is not us (DNS rebinding) or whose Origin is foreign (CSRF), and
+/// require the token header or the dashboard cookie for all data (`/api/*`, `/ws`) and every
+/// non-GET request. The page and its static assets hold no secrets and are served to anyone
+/// who passes the Host check.
 async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let allowed_hosts = [
@@ -281,7 +294,8 @@ async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
     if !host_ok {
         return (StatusCode::FORBIDDEN, "bad host").into_response();
     }
-    if otlp::PATHS.contains(&req.uri().path()) {
+    let path = req.uri().path();
+    if otlp::PATHS.contains(&path) {
         // Agents' OTLP exporters never send an Origin; only browsers do, so any request with one
         // is refused outright. The token comes as a header set through the exporter's
         // configuration (`OTEL_EXPORTER_OTLP_HEADERS`).
@@ -291,7 +305,7 @@ async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
         if req.method() != axum::http::Method::POST {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
-        if !token_ok(headers, &st.token) {
+        if !auth::has_token(headers, &st.token) {
             return (StatusCode::UNAUTHORIZED, "missing or bad token").into_response();
         }
         return next.run(req).await;
@@ -304,17 +318,41 @@ async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
             return (StatusCode::FORBIDDEN, "bad origin").into_response();
         }
     }
-    if req.method() != axum::http::Method::GET && !token_ok(headers, &st.token) {
-        return (StatusCode::UNAUTHORIZED, "missing or bad token").into_response();
+    let ok = match access(req.method(), path) {
+        Access::Public => true,
+        Access::TokenOnly => auth::has_token(headers, &st.token),
+        Access::Signed => auth::authorized(&st, headers),
+    };
+    if !ok {
+        return (StatusCode::UNAUTHORIZED, "missing or bad credentials").into_response();
     }
     next.run(req).await
 }
 
-fn token_ok(headers: &HeaderMap, token: &str) -> bool {
-    headers
-        .get(brand::TOKEN_HEADER)
-        .and_then(|t| t.to_str().ok())
-        .is_some_and(|t| t.trim() == token)
+#[derive(Debug, PartialEq, Eq)]
+enum Access {
+    /// The page, its assets, the sign-in link target and the liveness probe.
+    Public,
+    /// Only programs that can read the data directory (minting sign-in links).
+    TokenOnly,
+    /// The token header or the dashboard cookie.
+    Signed,
+}
+
+fn access(method: &axum::http::Method, path: &str) -> Access {
+    let get = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+    if path == "/api/auth/link" {
+        return Access::TokenOnly;
+    }
+    // `/api/health` says only that this is FleetPerch and which version: `fleetperch status`,
+    // `start` and the desktop app probe it before they know which data directory is in use.
+    if get && (path == "/api/health" || path == "/auth") {
+        return Access::Public;
+    }
+    if path == "/ws" || path == "/api" || path.starts_with("/api/") || !get {
+        return Access::Signed;
+    }
+    Access::Public
 }
 
 pub(crate) type ApiResult = Result<Response, ApiError>;
@@ -347,7 +385,7 @@ pub(crate) async fn with_store<T: Send + 'static>(
     Ok(tokio::task::spawn_blocking(move || f(&mut lock(&store))).await??)
 }
 
-/// Used by `fleetperch stop` / `restart` / `update`. Token-protected like every POST.
+/// Used by `fleetperch stop` / `restart` / `update`. Needs auth like every POST.
 async fn shutdown(State(st): State<Shared>) -> StatusCode {
     st.shutdown.notify_one();
     StatusCode::ACCEPTED
@@ -1232,6 +1270,266 @@ async fn client(mut socket: WebSocket, st: Shared) {
 #[cfg(test)]
 mod tests {
     use super::NotifyPrefs;
+
+    mod guard {
+        use super::super::{access, router, Access, AppState, Shared};
+        use axum::body::Body;
+        use axum::http::{header, Method, Request, Response, StatusCode};
+        use fleetperch_core::brand;
+        use tower::ServiceExt;
+
+        const TOKEN: &str = "hook-token-0123456789abcdef0123456789";
+        const SECRET: &str = "ui-secret-0123456789abcdef0123456789";
+        const HOST: &str = "127.0.0.1:7420";
+
+        fn state() -> Shared {
+            let store = fleetperch_core::store::Store::open_in_memory().expect("store");
+            std::sync::Arc::new(AppState::new(
+                std::sync::Arc::new(std::sync::Mutex::new(store)),
+                TOKEN.into(),
+                SECRET.into(),
+                7420,
+                false,
+                3,
+            ))
+        }
+
+        async fn send(
+            st: &Shared,
+            method: Method,
+            uri: &str,
+            headers: &[(&str, &str)],
+        ) -> Response<Body> {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, HOST);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            router(st.clone())
+                .oneshot(req.body(Body::empty()).expect("request"))
+                .await
+                .expect("response")
+        }
+
+        async fn get(st: &Shared, uri: &str, headers: &[(&str, &str)]) -> StatusCode {
+            send(st, Method::GET, uri, headers).await.status()
+        }
+
+        fn cookie(value: &str) -> String {
+            format!("{}={value}", crate::auth::cookie_name(7420))
+        }
+
+        async fn body(resp: Response<Body>) -> String {
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .expect("body");
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+
+        #[tokio::test]
+        async fn api_reads_need_credentials() {
+            let st = state();
+            assert_eq!(
+                get(&st, "/api/sessions", &[]).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                get(&st, "/api/sessions", &[(brand::TOKEN_HEADER, TOKEN)]).await,
+                StatusCode::OK
+            );
+            let good = cookie(SECRET);
+            assert_eq!(
+                get(&st, "/api/sessions", &[("cookie", &good)]).await,
+                StatusCode::OK
+            );
+            let forged = cookie("ui-secret-0123456789abcdef012345678X");
+            for bad in [
+                forged.as_str(),
+                "fleetperch_ui_7421=ui-secret-0123456789abcdef0123456789",
+                "",
+            ] {
+                assert_eq!(
+                    get(&st, "/api/sessions", &[("cookie", bad)]).await,
+                    StatusCode::UNAUTHORIZED,
+                    "{bad}"
+                );
+            }
+            assert_eq!(
+                get(&st, "/api/sessions", &[(brand::TOKEN_HEADER, "wrong")]).await,
+                StatusCode::UNAUTHORIZED
+            );
+            // The UI secret is not a token, and the token is not a cookie.
+            assert_eq!(
+                get(&st, "/api/sessions", &[(brand::TOKEN_HEADER, SECRET)]).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                get(&st, "/api/sessions", &[("cookie", &cookie(TOKEN))]).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                get(&st, "/api/auth/check", &[]).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                get(&st, "/api/auth/check", &[("cookie", &good)]).await,
+                StatusCode::NO_CONTENT
+            );
+            // Only the liveness probe is open.
+            assert_eq!(get(&st, "/api/health", &[]).await, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        async fn websocket_needs_credentials() {
+            let st = state();
+            assert_eq!(get(&st, "/ws", &[]).await, StatusCode::UNAUTHORIZED);
+            // Authorized, the request reaches the upgrade handler (which then wants a real
+            // upgrade, which oneshot cannot provide).
+            let s = get(&st, "/ws", &[("cookie", &cookie(SECRET))]).await;
+            assert_ne!(s, StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        async fn page_is_public_and_holds_no_secret() {
+            let st = state();
+            for path in ["/", "/sessions/abc"] {
+                let resp = send(&st, Method::GET, path, &[]).await;
+                assert_eq!(resp.status(), StatusCode::OK, "{path}");
+                let html = body(resp).await;
+                assert!(!html.contains(TOKEN), "{path} leaks the token");
+                assert!(!html.contains(SECRET), "{path} leaks the UI secret");
+                assert!(
+                    !html.contains("fleetperch-token"),
+                    "{path} has a token meta tag"
+                );
+            }
+            // A foreign Host is still refused.
+            let resp = router(st.clone())
+                .oneshot(
+                    Request::get("/")
+                        .header(header::HOST, "evil.example:7420")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+
+        #[tokio::test]
+        async fn sign_in_link_flow() {
+            let st = state();
+            // Minting needs the token header; a cookie is not enough.
+            let r = send(&st, Method::POST, "/api/auth/link", &[]).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+            let r = send(
+                &st,
+                Method::POST,
+                "/api/auth/link",
+                &[("cookie", &cookie(SECRET))],
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+            let r = send(
+                &st,
+                Method::POST,
+                "/api/auth/link",
+                &[(brand::TOKEN_HEADER, TOKEN)],
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_str(&body(r).await).expect("json");
+            let path = v["path"].as_str().expect("path").to_owned();
+            assert!(path.starts_with("/auth?k="));
+
+            let r = send(&st, Method::GET, &format!("{path}&next=/sessions"), &[]).await;
+            assert_eq!(r.status(), StatusCode::SEE_OTHER);
+            assert_eq!(r.headers()[header::LOCATION], "/sessions");
+            let set = r.headers()[header::SET_COOKIE]
+                .to_str()
+                .expect("ascii")
+                .to_owned();
+            assert!(set.starts_with(&cookie(SECRET)), "{set}");
+            for attr in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age="] {
+                assert!(set.contains(attr), "{set} lacks {attr}");
+            }
+            assert!(!set.contains("Secure"));
+
+            // Single use: the same link no longer works and sets nothing.
+            let r = send(&st, Method::GET, &path, &[]).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+            assert!(r.headers().get(header::SET_COOKIE).is_none());
+            assert!(body(r).await.contains("open"));
+        }
+
+        #[tokio::test]
+        async fn bad_links_set_no_cookie() {
+            let st = state();
+            for uri in ["/auth", "/auth?k=", "/auth?k=00ff", "/auth?k=../../x"] {
+                let r = send(&st, Method::GET, uri, &[]).await;
+                assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{uri}");
+                assert!(r.headers().get(header::SET_COOKIE).is_none(), "{uri}");
+            }
+        }
+
+        #[tokio::test]
+        async fn next_cannot_redirect_elsewhere() {
+            let st = state();
+            for next in [
+                "https://evil.example/",
+                "//evil.example/",
+                "/%5Cevil.example",
+                "%2F%2Fevil.example",
+            ] {
+                let k = st.nonces.issue().expect("nonce");
+                let r = send(&st, Method::GET, &format!("/auth?k={k}&next={next}"), &[]).await;
+                assert_eq!(r.status(), StatusCode::SEE_OTHER, "{next}");
+                assert_eq!(r.headers()[header::LOCATION], "/", "{next}");
+            }
+        }
+
+        #[tokio::test]
+        async fn mutations_accept_cookie_but_not_cross_site() {
+            let st = state();
+            let good = cookie(SECRET);
+            let r = send(&st, Method::POST, "/api/attention/dismiss-all", &[]).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+            let r = send(
+                &st,
+                Method::POST,
+                "/api/attention/dismiss-all",
+                &[("cookie", &good), ("origin", "http://127.0.0.1:7420")],
+            )
+            .await;
+            assert!(r.status().is_success(), "{}", r.status());
+            let r = send(
+                &st,
+                Method::POST,
+                "/api/attention/dismiss-all",
+                &[("cookie", &good), ("origin", "http://evil.example")],
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        }
+
+        #[test]
+        fn access_classes() {
+            assert_eq!(access(&Method::GET, "/"), Access::Public);
+            assert_eq!(access(&Method::GET, "/assets/app.js"), Access::Public);
+            assert_eq!(access(&Method::GET, "/auth"), Access::Public);
+            assert_eq!(access(&Method::GET, "/api/health"), Access::Public);
+            assert_eq!(access(&Method::POST, "/api/health"), Access::Signed);
+            assert_eq!(access(&Method::POST, "/auth"), Access::Signed);
+            assert_eq!(access(&Method::POST, "/api/auth/link"), Access::TokenOnly);
+            assert_eq!(access(&Method::GET, "/api/auth/link"), Access::TokenOnly);
+            assert_eq!(access(&Method::GET, "/api"), Access::Signed);
+            assert_eq!(access(&Method::GET, "/api/sessions"), Access::Signed);
+            assert_eq!(access(&Method::GET, "/ws"), Access::Signed);
+            assert_eq!(access(&Method::POST, "/anything"), Access::Signed);
+        }
+    }
 
     #[test]
     fn same_call_matches_tool_and_target() {

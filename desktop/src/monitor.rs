@@ -104,8 +104,8 @@ fn token(dir: &Path) -> Option<String> {
 }
 
 /// Whether desktop notifications are on in the monitor's settings.
-pub fn notifications_enabled(port: u16) -> Result<bool> {
-    let (status, body) = request(port, "GET", "/api/settings", None, None)?;
+pub fn notifications_enabled(dir: &Path, port: u16) -> Result<bool> {
+    let (status, body) = request(port, "GET", "/api/settings", token(dir).as_deref(), None)?;
     if status != 200 {
         bail!("settings: HTTP {status}");
     }
@@ -126,6 +126,28 @@ pub fn set_notifications(dir: &Path, port: u16, enabled: bool) -> Result<()> {
         bail!("notifications: HTTP {status}");
     }
     Ok(())
+}
+
+/// A one-time `/auth?k=<nonce>` path that signs the webview in (it sets the dashboard cookie
+/// and redirects to the dashboard). Asked for with the token, like `fleetperch open` does.
+pub fn sign_in_path(dir: &Path, port: u16) -> Result<String> {
+    let token = token(dir).context("no access token in the data directory")?;
+    let (status, body) = request(port, "POST", "/api/auth/link", Some(&token), None)?;
+    match status {
+        200 => {}
+        404 => bail!(
+            "the running {} is too old for this app. Run `{} restart`.",
+            brand::NAME,
+            brand::BIN
+        ),
+        s => bail!("sign-in: HTTP {s}"),
+    }
+    let v: serde_json::Value = serde_json::from_str(&body)?;
+    v["path"]
+        .as_str()
+        .filter(|p| p.starts_with("/auth?k="))
+        .map(str::to_owned)
+        .context("bad sign-in reply")
 }
 
 /// Minimal HTTP/1.1 request to the local monitor. Returns (status, body).

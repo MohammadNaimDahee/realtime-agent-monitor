@@ -19,7 +19,7 @@ FleetPerch (one word, sometimes written "Fleet Perch"; also known as Realtime Ag
 - **Any other terminal agent** with `fleetperch run -- <command>` (for example `fleetperch run -- aider`): its output, the lines you type, the commands it starts and its exit code, with no integration needed
 - **Your choice of what is monitored**: switch off whole agents, single subagents, project folders or models, or mute one session
 
-Everything stays on your machine. FleetPerch runs a small local daemon bound to `127.0.0.1`, stores data in SQLite under `~/.fleetperch`, **redacts secrets before anything is stored**, and sends no telemetry.
+Everything stays on your machine. FleetPerch runs a small local daemon bound to `127.0.0.1`, stores data in SQLite under `~/.fleetperch`, **redacts secrets before anything is stored**, and sends no telemetry. Reading its data takes a credential from your data directory, so containers and other user accounts on the same machine see nothing.
 
 > **Status: early development (v0.2).** Claude Code, Codex CLI, OpenCode, GitHub Copilot CLI, Cursor and Aider work end to end: a live timeline, an attention inbox, search and token usage. Watch or star the repo to follow along.
 
@@ -88,6 +88,7 @@ Then:
 
 ```sh
 fleetperch start -d   # runs in the background: http://127.0.0.1:7420
+fleetperch open       # opens the dashboard signed in (after that, a bookmark works too)
 fleetperch init       # optional: Claude Code, Copilot CLI and Cursor hooks, OpenCode plugin (asks first)
 fleetperch update     # later: install the newest release
 ```
@@ -117,6 +118,7 @@ Other commands:
 | Command | What it does |
 |---|---|
 | `fleetperch start -d` | Run in the background (log: `~/.fleetperch/daemon.log`) |
+| `fleetperch open` | Open the dashboard in your browser, signed in (`--print` prints the one-time link). Afterwards a bookmark of `http://127.0.0.1:7420` works on its own |
 | `fleetperch stop` / `restart` | Stop or restart the background monitor |
 | `fleetperch update` | Install the latest release and restart (asks first; `--check` only looks) |
 | `fleetperch status` | Is it running, which agents are detected |

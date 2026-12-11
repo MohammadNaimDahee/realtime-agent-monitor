@@ -48,9 +48,27 @@ impl Api {
         Ok(url)
     }
 
+    /// The token header; every API call needs it.
+    fn token(&self) -> Result<&str> {
+        self.token
+            .as_deref()
+            .context("no access token found in the data directory")
+    }
+
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T> {
-        let resp = self.http.get(url.clone()).send().await?;
+        let resp = self
+            .http
+            .get(url.clone())
+            .header(brand::TOKEN_HEADER, self.token()?)
+            .send()
+            .await?;
         let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            bail!(
+                "{} rejected the access token (is it running with another data directory?)",
+                brand::NAME
+            );
+        }
         if !status.is_success() {
             bail!("{} answered {status}", url.path());
         }
@@ -77,9 +95,7 @@ impl Api {
     }
 
     pub async fn set_attention(&self, id: &str, action: AttentionAction) -> Result<()> {
-        let Some(token) = self.token.as_deref() else {
-            bail!("no access token found in the data directory");
-        };
+        let token = self.token()?;
         let url = self.url(&["attention", id, action.path_segment()])?;
         let resp = self
             .http
@@ -152,7 +168,12 @@ fn describe(e: &anyhow::Error) -> String {
 pub async fn sync(api: Api, mut commands: mpsc::Receiver<Command>, tx: mpsc::Sender<Update>) {
     let (nudge_tx, mut nudges) = mpsc::channel::<()>(1);
     let (live_tx, mut live) = mpsc::channel::<bool>(4);
-    let feed = tokio::spawn(live_feed(api.ws_url(), nudge_tx, live_tx));
+    let feed = tokio::spawn(live_feed(
+        api.ws_url(),
+        api.token.clone(),
+        nudge_tx,
+        live_tx,
+    ));
     let mut open: Option<String> = None;
     let mut is_live = false;
     let mut ok = refresh(&api, None, &tx).await;
@@ -189,10 +210,36 @@ pub async fn sync(api: Api, mut commands: mpsc::Receiver<Command>, tx: mpsc::Sen
     feed.abort();
 }
 
+/// The WebSocket handshake, with the token header (the feed needs auth like the REST API).
+fn ws_request(
+    url: &str,
+    token: Option<&str>,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+    let mut req = url.into_client_request()?;
+    if let Some(t) = token {
+        req.headers_mut()
+            .insert(brand::TOKEN_HEADER, HeaderValue::from_str(t)?);
+    }
+    Ok(req)
+}
+
 /// Keep a WebSocket to the daemon open and turn each message into a refresh nudge.
-async fn live_feed(url: String, nudge: mpsc::Sender<()>, live: mpsc::Sender<bool>) {
+async fn live_feed(
+    url: String,
+    token: Option<String>,
+    nudge: mpsc::Sender<()>,
+    live: mpsc::Sender<bool>,
+) {
     loop {
-        if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(url.as_str()).await {
+        // A bad request (an unusable token) fails the REST calls too, which the UI reports;
+        // the feed just keeps retrying. No logging here: the terminal belongs to the UI.
+        let connected = match ws_request(&url, token.as_deref()) {
+            Ok(req) => tokio_tungstenite::connect_async(req).await.ok(),
+            Err(_) => None,
+        };
+        if let Some((mut ws, _)) = connected {
             if live.send(true).await.is_err() {
                 return;
             }
@@ -226,5 +273,18 @@ mod tests {
             .to_string();
         assert_eq!(url, "http://127.0.0.1:7999/api/sessions/a%2Fb%3Fc/events");
         assert_eq!(api.ws_url(), "ws://127.0.0.1:7999/ws");
+    }
+
+    #[test]
+    fn ws_handshake_carries_the_token() {
+        let req = ws_request("ws://127.0.0.1:7999/ws", Some("tok")).expect("request");
+        assert_eq!(
+            req.headers()
+                .get(brand::TOKEN_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("tok")
+        );
+        let req = ws_request("ws://127.0.0.1:7999/ws", None).expect("request");
+        assert!(req.headers().get(brand::TOKEN_HEADER).is_none());
     }
 }

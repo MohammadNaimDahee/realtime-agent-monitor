@@ -21,7 +21,8 @@ In the data directory, `~/.fleetperch` by default (override it with `--data-dir`
 | File | Purpose |
 |---|---|
 | `fleetperch.db` | SQLite database (WAL mode, full-text search) with sessions, events, attention items and settings |
-| `token` | Per-install secret that protects changing actions on the local server |
+| `token` | Per-install access token. Hooks, the CLI, the terminal dashboard and OpenTelemetry exporters send it with every request |
+| `ui-secret` | Per-install value of the dashboard's sign-in cookie, separate from `token` |
 | `daemon.json` | Port and process ID of the running daemon |
 | `remote-notify.json` | Only if you set up phone or chat notifications: their webhook URLs, topic and token, readable only by you |
 
@@ -46,11 +47,17 @@ Separately, the [attention inbox](/docs/attention-inbox/) flags any time an agen
 
 ## How is the local server protected?
 
-Binding to `127.0.0.1` keeps other machines out, but a web page in your own browser could still try to reach a local server. FleetPerch defends against that:
+Binding to `127.0.0.1` keeps other machines out. It does not keep out everything on your own machine: a web page in your browser, a Docker container (through `host.docker.internal`) or another user account on the same computer can all reach a local port. FleetPerch therefore treats "can connect to the port" as no permission at all, and only trusts what can read your data directory:
 
+- **Every data request needs a credential.** All of `/api/*` (reads included) and the live `/ws` feed answer `401` unless the request carries the access token from `~/.fleetperch/token` or the dashboard's sign-in cookie. Programs (hooks, `fleetperch tui`, `fleetperch run`, the OpenCode plugin, OTLP exporters) send the token as a header. Only the dashboard's page, its scripts and styles, and a health check that names FleetPerch and its version are served without one, and none of them contain a secret or any agent data.
+- **The browser never sees the token.** `fleetperch open` uses the token to ask the daemon for a one-time sign-in link (random, usable once, valid for two minutes) and opens it. The daemon then sets a cookie holding a separate per-install secret (`ui-secret`), marked `HttpOnly` (page scripts cannot read it) and `SameSite=Strict` (other sites cannot make your browser send it), and kept for about 400 days, so later visits to the bookmarked address work without signing in again.
 - **Host allow-list:** requests whose `Host` header is not FleetPerch's own address are rejected, which stops DNS-rebinding attacks.
-- **Origin check:** HTTP and WebSocket requests from foreign origins are rejected.
-- **Per-install token:** every request that changes something requires the secret token from the data directory. That includes answering a permission prompt from the dashboard.
+- **Origin check:** HTTP and WebSocket requests from foreign origins are rejected, so another site cannot act with your cookie. That includes answering a permission prompt from the dashboard.
+- Secrets are compared in constant time, and both secret files are created readable only by you.
+
+A container or another account that cannot read `~/.fleetperch` can neither read your agents' activity nor answer their permission prompts. Anything running as your own user can read the data directory, and so is trusted, as it is for every local tool.
+
+To sign out every browser, stop FleetPerch, delete `~/.fleetperch/ui-secret` and start it again; then sign in with `fleetperch open`.
 
 ## Does FleetPerch change my agents' configuration?
 
@@ -65,6 +72,14 @@ No. There is no FleetPerch server. Everything is processed and stored locally.
 ### Can other people on my network open the dashboard?
 
 No. The server listens on `127.0.0.1` only, so it is reachable only from your own machine.
+
+### Can a Docker container or another user on my computer read my sessions?
+
+No. They can reach the port, but every request for data needs the access token or the sign-in cookie, and both come from your data directory, which only your user can read.
+
+### Why does the dashboard say "Open FleetPerch with `fleetperch open`"?
+
+This browser has no sign-in cookie yet (or it was reset). Run `fleetperch open` in a terminal; it opens the dashboard signed in.
 
 ### Is FleetPerch open source?
 

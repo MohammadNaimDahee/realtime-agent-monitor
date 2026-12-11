@@ -42,7 +42,7 @@ It follows new activity live over the monitor's WebSocket feed and falls back to
 
 ## Is it safe to run?
 
-It talks only to the monitor on `127.0.0.1`, the same way the web dashboard does. Resolving or dismissing an item uses the per-install token in your data directory. Agent output is untrusted, so escape sequences and control characters are stripped before anything is drawn: a transcript cannot move your cursor, retitle your terminal or hide text. The timeline loads short summaries only, never full command output or diffs.
+It talks only to the monitor on `127.0.0.1`, the same way the web dashboard does. Every request it makes, reads included, carries the per-install access token from your data directory, so it needs no browser sign-in. Agent output is untrusted, so escape sequences and control characters are stripped before anything is drawn: a transcript cannot move your cursor, retitle your terminal or hide text. The timeline loads short summaries only, never full command output or diffs.
 
 ## Desktop app (preview)
 

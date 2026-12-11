@@ -11,7 +11,8 @@ FleetPerch is one program, `fleetperch`. Run `fleetperch --help` (or `fleetperch
 
 | Command | What it does |
 |---|---|
-| `fleetperch start [-d]` | Start the monitor and open the dashboard at `http://127.0.0.1:7420`. `-d` runs it in the background. |
+| `fleetperch start [-d]` | Start the monitor and open the dashboard at `http://127.0.0.1:7420`, signed in. `-d` runs it in the background without opening a browser. |
+| `fleetperch open` | Open the dashboard in your browser, signed in. `--print` prints the one-time link instead (below). |
 | `fleetperch stop` / `restart` | Stop or restart the background monitor. |
 | `fleetperch status` | Show whether the monitor is running and which agents are detected. |
 | `fleetperch init` / `uninstall` | Add or remove the optional agent hooks (asks first, backs up your settings). |
@@ -43,12 +44,22 @@ With the service installed:
 
 - `fleetperch stop` stops the monitor until your next login (a clean stop is not restarted).
 - `fleetperch restart` and `fleetperch update` restart it through launchd or systemd, so it stays supervised.
-- `fleetperch start` while it is already running just prints its address.
+- `fleetperch start` while it is already running prints its address and opens the dashboard (`--no-open` to skip that).
+- The service never opens a browser: use `fleetperch open`.
 
 ```sh
 fleetperch service status      # installed? loaded? running?
 fleetperch service uninstall   # remove it again (asks first)
 ```
+
+## Open the dashboard
+
+```sh
+fleetperch open            # opens http://127.0.0.1:7420, signed in
+fleetperch open --print    # prints the one-time link instead
+```
+
+The dashboard's data is protected: a browser needs a sign-in cookie, and only `fleetperch open` (or `fleetperch start` in a terminal) can give it one, because it reads the access token from your data directory. It asks the running monitor for a link that works once, within two minutes, and opens it; the monitor sets the cookie and shows the dashboard. The cookie is kept for about 400 days, so after the first time a bookmark of `http://127.0.0.1:7420` works on its own. A browser without it shows "Open FleetPerch with `fleetperch open`". The desktop app (preview) signs its own window in. See [privacy and security](/docs/privacy-security/#how-is-the-local-server-protected) for why.
 
 ## Check your setup
 
@@ -77,7 +88,7 @@ fleetperch export <session-id> --format json -o session.json
 
 The Markdown file is a readable timeline: your prompts, the agent's answers, the commands it ran with their exit codes, its file edits as diffs, tool calls and errors. Long output is shortened. The JSON file has the session and every event in full. A unique start of the session ID is enough. Files written with `-o` are readable only by you.
 
-In the dashboard, open a session and use **Export → Markdown** or **JSON**. Both come from `GET /api/sessions/<id>/export?format=md|json` on the local server.
+In the dashboard, open a session and use **Export → Markdown** or **JSON**. Both come from `GET /api/sessions/<id>/export?format=md|json` on the local server, which, like every `/api` request, needs the dashboard's sign-in cookie or the access token header.
 
 Secrets were masked before FleetPerch stored anything, so exports contain the masked values. Still read an export before you share it: it holds your prompts and code.
 

@@ -143,6 +143,14 @@ fn monitor_checks(dir: &Path) -> Vec<Check> {
                 );
             }
             v.push(c);
+            v.push(Check::info(
+                "The dashboard needs a sign-in from this machine's user",
+                Some(format!(
+                    "`{} open` opens it signed in; afterwards http://127.0.0.1:{} works from a bookmark",
+                    bin(),
+                    i.port
+                )),
+            ));
             if i.no_notify {
                 v.push(Check::info(
                     "Started with --no-notify: desktop notifications are off",
@@ -255,7 +263,7 @@ fn data_checks(dir: &Path) -> Vec<Check> {
         None => Check::ok(format!("Data directory {}", dir.display())),
     });
 
-    let token = dir.join("token");
+    let token = dir.join(paths::TOKEN_FILE);
     match std::fs::read_to_string(&token) {
         Ok(t) if t.trim().len() >= 32 => v.push(match private_mode(&token, 0o600) {
             Some(mode) => Check::warn(
@@ -274,6 +282,16 @@ fn data_checks(dir: &Path) -> Vec<Check> {
             ),
         )),
         Err(_) => v.push(Check::fail("Access token missing", start_hint.clone())),
+    }
+
+    let ui_secret = dir.join(paths::UI_SECRET_FILE);
+    if ui_secret.exists() {
+        if let Some(mode) = private_mode(&ui_secret, 0o600) {
+            v.push(Check::warn(
+                format!("Dashboard sign-in secret is readable by other users (mode {mode:o})"),
+                format!("chmod 600 {}", ui_secret.display()),
+            ));
+        }
     }
 
     let db = dir.join("fleetperch.db");

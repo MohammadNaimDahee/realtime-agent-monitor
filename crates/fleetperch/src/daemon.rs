@@ -54,6 +54,35 @@ fn request(port: u16, method: &str, path: &str, token: Option<&str>) -> Result<(
     Ok((status, body.to_owned()))
 }
 
+/// A one-time `http://127.0.0.1:<port>/auth?k=<nonce>` link that signs a browser in to the
+/// monitor on `port`. Asked for with the token from `dir`.
+pub fn sign_in_url(dir: &Path, port: u16) -> Result<String> {
+    let token = std::fs::read_to_string(dir.join(paths::TOKEN_FILE))
+        .with_context(|| format!("reading the access token in {}", dir.display()))?;
+    let (status, body) = request(port, "POST", "/api/auth/link", Some(token.trim()))?;
+    match status {
+        200 => {}
+        401 => bail!(
+            "{} on port {port} rejected the access token in {}. Is it running with another data directory?",
+            brand::NAME,
+            dir.display()
+        ),
+        404 => bail!(
+            "the running {} is too old to sign in this way. Run `{} restart`.",
+            brand::NAME,
+            brand::BIN
+        ),
+        s => bail!("{} answered HTTP {s}", brand::NAME),
+    }
+    // axum sends small JSON bodies with a Content-Length, never chunked.
+    let v: serde_json::Value = serde_json::from_str(body.trim()).context("bad sign-in reply")?;
+    let path = v["path"]
+        .as_str()
+        .filter(|p| p.starts_with("/auth?k="))
+        .context("bad sign-in reply")?;
+    Ok(format!("http://127.0.0.1:{port}{path}"))
+}
+
 /// The monitor that `daemon.json` points at, if it is running and answers as ours.
 pub fn running(dir: &Path) -> Option<DaemonInfo> {
     let info = paths::read_daemon_info(dir)?;
@@ -93,7 +122,7 @@ pub fn stop(dir: &Path) -> Result<Option<StartArgs>> {
     let Some(info) = running(dir) else {
         return Ok(None);
     };
-    let token = std::fs::read_to_string(dir.join("token")).unwrap_or_default();
+    let token = std::fs::read_to_string(dir.join(paths::TOKEN_FILE)).unwrap_or_default();
     let asked = matches!(
         request(info.port, "POST", "/api/shutdown", Some(token.trim())),
         Ok((202, _))
@@ -201,4 +230,5 @@ pub fn print_started(info: &DaemonInfo) {
         info.port,
         info.pid
     );
+    println!("Open the dashboard with `{} open`.", brand::BIN);
 }

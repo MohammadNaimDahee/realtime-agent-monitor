@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { keys } from "./api";
+import { checkSignedIn } from "./auth";
 import { pushToast } from "./toast";
 import type { ActivityRow, AgentEvent, Attention, LiveMessage, Session } from "./types";
 
@@ -53,6 +54,8 @@ export function useLive(qc: QueryClient): ConnectionState {
       ws.onclose = () => {
         setState("offline");
         if (closed) return;
+        // A refused handshake looks like any other close: ask whether we are signed out.
+        void checkSignedIn();
         const delay = Math.min(15_000, 500 * 2 ** retry++);
         timer = setTimeout(connect, delay);
       };

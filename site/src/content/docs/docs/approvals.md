@@ -53,7 +53,7 @@ If you answer in the terminal instead, the request disappears from the dashboard
 
 ## Is it safe?
 
-- The dashboard is served on `127.0.0.1` only, and answering a prompt needs FleetPerch's per-install token, like every other change.
+- The dashboard is served on `127.0.0.1` only, and answering a prompt needs the dashboard's sign-in cookie (set by `fleetperch open`) or FleetPerch's per-install token, like every other request. Other sites cannot send it: the cookie is `SameSite=Strict` and foreign origins are refused. A container or another user account on the same machine cannot answer your prompts.
 - The hook is registered without `onFailure: block`, so a crash or timeout can never turn into a decision.
 - Every decision clears the matching inbox item; nothing is stored beyond the usual activity log.
 

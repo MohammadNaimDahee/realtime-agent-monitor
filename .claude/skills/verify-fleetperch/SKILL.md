@@ -27,7 +27,9 @@ Run it in the background and record the PID, so that you stop only your own proc
 ```sh
 cargo run -p fleetperch -- import --agent claude-code fixtures/claude-code/*.jsonl --data-dir "$FLEETPERCH_HOME"
 ```
-Then check these through the API:
+Then check these through the API. Every `/api` request needs the token header, for example
+`curl -H "x-fleetperch-token: $(cat "$FLEETPERCH_HOME/token")" -H "Host: 127.0.0.1:$PORT" …`
+(only `/api/health` answers without it):
 - `GET /api/sessions` lists the expected sessions, with the right agent, model, cwd and status.
 - `GET /api/sessions/:id/events` has the expected kinds, in order, with no duplicates.
 - `GET /api/attention` contains the items the fixtures should trigger.

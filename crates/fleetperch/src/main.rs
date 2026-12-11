@@ -1,6 +1,7 @@
 //! FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents.
 
 mod approvals;
+mod auth;
 mod daemon;
 mod desktop_notify;
 mod doctor;
@@ -61,6 +62,12 @@ enum Command {
         /// Run in the background, independent of this terminal.
         #[arg(long, short = 'd')]
         detach: bool,
+    },
+    /// Open the dashboard in your browser, signed in (works once the monitor is running).
+    Open {
+        /// Print the one-time sign-in link instead of opening a browser.
+        #[arg(long)]
+        print: bool,
     },
     /// Stop the monitor running in the background.
     Stop,
@@ -225,7 +232,7 @@ fn main() -> Result<()> {
                     i.port
                 );
                 if !no_open {
-                    open_browser(&format!("http://127.0.0.1:{}", i.port));
+                    open_dashboard(cli.data_dir.as_ref(), false)?;
                 }
                 return Ok(());
             }
@@ -237,6 +244,7 @@ fn main() -> Result<()> {
                 !no_notify,
             ))
         }
+        Command::Open { print } => open_dashboard(cli.data_dir.as_ref(), print),
         Command::Import { days } => import(cli.data_dir, days),
         Command::Init { check: true, .. } => init::check(),
         Command::Init { yes, .. } => init::install(yes),
@@ -545,7 +553,8 @@ fn status(data_dir: Option<PathBuf>) -> Result<()> {
                 brand::NAME,
                 i.port,
                 i.pid
-            )
+            );
+            println!("  Open the dashboard with `{} open`.", brand::BIN);
         }
         _ => println!(
             "{} is not running. Start it with `{} start`.",
@@ -580,6 +589,7 @@ async fn start(
 ) -> Result<()> {
     let (dir, store) = open_store(data_dir.as_ref())?;
     let token = paths::load_or_create_token(&dir)?;
+    let ui_secret = paths::load_or_create_ui_secret(&dir)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| {
@@ -594,6 +604,7 @@ async fn start(
     let state = Arc::new(server::AppState::new(
         store.clone(),
         token,
+        ui_secret,
         port,
         notify_enabled,
         import_days,
@@ -617,10 +628,18 @@ async fn start(
     tokio::spawn(watch_logs(state.clone(), import_days));
     tokio::spawn(poll_project_logs(state.clone(), import_days));
 
-    let url = format!("http://127.0.0.1:{port}");
-    println!("{} is watching your agents: {url}", brand::NAME);
+    println!(
+        "{} is watching your agents: http://127.0.0.1:{port}",
+        brand::NAME
+    );
     if open {
-        open_browser(&url);
+        // Same process: mint the one-time link directly instead of asking over HTTP.
+        match state.nonces.issue() {
+            Ok(nonce) => open_browser(&format!("http://127.0.0.1:{port}/auth?k={nonce}")),
+            Err(e) => tracing::warn!("cannot open the dashboard: {e:#}"),
+        }
+    } else {
+        println!("Open the dashboard with `{} open`.", brand::BIN);
     }
     let stop_requested = state.clone();
     axum::serve(listener, server::router(state))
@@ -758,10 +777,32 @@ async fn terminate() {
     std::future::pending::<()>().await
 }
 
+/// `fleetperch open`: ask the running monitor for a one-time sign-in link and open it.
+fn open_dashboard(data_dir: Option<&PathBuf>, print: bool) -> Result<()> {
+    let dir = paths::data_dir(data_dir)?;
+    let Some(info) = daemon::running(&dir) else {
+        anyhow::bail!(
+            "{} is not running. Start it with `{} start`.",
+            brand::NAME,
+            brand::BIN
+        );
+    };
+    let url = daemon::sign_in_url(&dir, info.port)?;
+    if print {
+        println!("{url}");
+        eprintln!("This link works once, within two minutes.");
+    } else {
+        open_browser(&url);
+    }
+    Ok(())
+}
+
 fn open_browser(url: &str) {
     let r = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg(url).spawn()
     } else if cfg!(target_os = "windows") {
+        // `start` treats `&` as a command separator unless the URL is quoted; ours has none
+        // (`/auth?k=<hex>`), and the empty first argument is the window title.
         std::process::Command::new("cmd")
             .args(["/C", "start", "", url])
             .spawn()
@@ -769,6 +810,6 @@ fn open_browser(url: &str) {
         std::process::Command::new("xdg-open").arg(url).spawn()
     };
     if r.is_err() {
-        println!("Open {url} in your browser.");
+        println!("Open {url} in your browser (this link works once, within two minutes).");
     }
 }

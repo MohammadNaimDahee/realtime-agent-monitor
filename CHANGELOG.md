@@ -26,6 +26,7 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 
 ### Changed
 
+- **Open the dashboard with `fleetperch open`.** It opens the dashboard signed in; after that, a bookmark of `http://127.0.0.1:7420` works on its own. `fleetperch start` in a terminal still opens it signed in. **After updating, open the dashboard once with `fleetperch open`**: tabs left open from before show "Open FleetPerch with `fleetperch open`" until you do. `status`, `doctor`, `start -d`, `restart` and `update` point to it.
 - `fleetperch start` exits cleanly when FleetPerch is already running.
 - Config backups made by `init` and `uninstall` in the same second no longer overwrite each other.
 - `restart` and `update` restart through the login service when it runs FleetPerch.
@@ -35,6 +36,7 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 
 ### Security
 
+- **The dashboard's data now needs a credential, reads included.** Before, the access token was written into the dashboard page and only changes needed it, so any local client that could reach the port (a Docker container via `host.docker.internal`, another user account) could load the page, take the token, read every session and answer permission prompts. Now the page holds no secret, and every `/api` and `/ws` request needs the token header (hooks, CLI, `fleetperch tui`, `fleetperch run`, plugins) or the dashboard's sign-in cookie: `HttpOnly`, `SameSite=Strict`, holding a separate per-install secret (`~/.fleetperch/ui-secret`), set only through a one-time, two-minute link from `fleetperch open`. Secrets are compared in constant time. See ADR 0009.
 - The OpenTelemetry receiver requires the per-install token (`x-fleetperch-token` header, set with `OTEL_EXPORTER_OTLP_HEADERS`; `fleetperch otlp` prints the exact lines). Requests are limited to 4 MB (also after gunzip) and 10,000 records, a few are handled at a time, and decoding runs off the async runtime.
 - OTLP data goes only into its own `otel:<agent>:<id>` sessions and never changes a session read from logs or hooks. For log-read agents kept with `--include`, OTLP token usage, cost and "session ended" are skipped, so nothing is counted twice.
 - `fleetperch run` masks secrets in typed lines before sending them, and checks for hidden input (password prompts) both before and after each key press.

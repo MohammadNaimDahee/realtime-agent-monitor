@@ -1,7 +1,5 @@
 //! Serves the React dashboard embedded at compile time from `ui/dist`.
 
-use crate::server::Shared;
-use axum::extract::State;
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use fleetperch_core::brand;
@@ -13,7 +11,7 @@ use rust_embed::RustEmbed;
 #[folder = "$FLEETPERCH_UI_DIST"]
 struct Assets;
 
-pub async fn serve(State(st): State<Shared>, uri: Uri) -> Response {
+pub async fn serve(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     if !path.is_empty() && !path.starts_with("api/") {
         if let Some(file) = Assets::get(path) {
@@ -36,8 +34,8 @@ pub async fn serve(State(st): State<Shared>, uri: Uri) -> Response {
     if path.starts_with("api/") {
         return StatusCode::NOT_FOUND.into_response();
     }
-    // SPA fallback: index.html with the per-install token injected. Only same-origin pages can
-    // read it (the guard rejects foreign Host/Origin), so cross-site pages cannot obtain it.
+    // SPA fallback: index.html as built. It holds no secret: the page's API calls are
+    // authorized by the HttpOnly cookie that `/auth` sets (see `auth.rs`).
     let html = Assets::get("index.html")
         .map(|f| String::from_utf8_lossy(&f.data).into_owned())
         .unwrap_or_else(|| {
@@ -46,11 +44,6 @@ pub async fn serve(State(st): State<Shared>, uri: Uri) -> Response {
                 brand::NAME
             )
         });
-    let meta = format!(
-        r#"<meta name="fleetperch-token" content="{}"></head>"#,
-        st.token
-    );
-    let html = html.replacen("</head>", &meta, 1);
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),

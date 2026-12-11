@@ -1,6 +1,6 @@
 # 3. Local-only security model: 127.0.0.1, Host/Origin checks and a per-install token
 
-- Status: Accepted
+- Status: Accepted; the token rules are superseded by [0009](0009-dashboard-cookie-auth.md)
 - Date: 2026-12-10
 
 ## Context
@@ -18,10 +18,13 @@ There is no account and no central server.
     (stops DNS rebinding);
   - when an `Origin` header is present it must be `http://` plus one of those hosts (stops
     cross-site requests, including WebSocket upgrades);
-  - every non-GET request must carry the per-install token in `x-fleetperch-token`.
+  - every non-GET request must carry the per-install token in `x-fleetperch-token`
+    (superseded: ADR 0009 requires a credential on all data requests, GET included).
 - The token is 24 random bytes (hex), created on first run as `token` in the data dir with mode
   0600. The daemon injects it into the dashboard's `index.html` as a `<meta>` tag, which only a
-  same-origin page can read. Hooks read it from the file.
+  same-origin page can read. Hooks read it from the file. (Superseded: non-browser local clients
+  could read the page too. ADR 0009 removes the token from the page; browsers sign in with a
+  one-time link and an HttpOnly cookie.)
 - The dashboard page is sent with `X-Frame-Options: DENY` and `Cache-Control: no-store`.
 - Secrets are redacted before anything is stored, broadcast or notified.
 

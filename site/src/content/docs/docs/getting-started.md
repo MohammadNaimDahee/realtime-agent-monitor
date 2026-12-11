@@ -26,7 +26,10 @@ Then start it in the background and open the dashboard:
 
 ```sh
 fleetperch start -d
+fleetperch open
 ```
+
+`fleetperch open` opens the dashboard signed in. The sign-in is kept by your browser, so after the first time you can bookmark `http://127.0.0.1:7420` and open it directly. A browser that is not signed in shows "Open FleetPerch with `fleetperch open`" and no data ([why](/docs/privacy-security/#how-is-the-local-server-protected)).
 
 Later, `fleetperch update` installs the newest release and restarts it. Homebrew, winget and scoop are planned.
 
@@ -68,14 +71,14 @@ pnpm -C ui install && pnpm -C ui build
 cargo run --release -p fleetperch -- start
 ```
 
-This starts the local daemon on `127.0.0.1:7420` and opens the dashboard in your browser. On the first start it imports sessions that were active in the last 3 days, then follows new activity live.
+This starts the local daemon on `127.0.0.1:7420` and opens the dashboard in your browser, signed in. On the first start it imports sessions that were active in the last 3 days, then follows new activity live.
 
 Useful options for `fleetperch start`:
 
 | Option | What it does |
 |---|---|
 | `--port <n>` | Listen on another port (default `7420`). |
-| `--no-open` | Don't open the browser. |
+| `--no-open` | Don't open the browser (open it later with `fleetperch open`). |
 | `--import-days <n>` | How far back to import on the first start (default `3`). |
 | `--no-notify` | Turn off desktop notifications. |
 | `--data-dir <path>` | Use another data directory (default `$FLEETPERCH_HOME` or `~/.fleetperch`). |
@@ -119,6 +122,7 @@ CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
 | Command | What it does |
 |---|---|
 | `fleetperch start -d` | Starts the monitor in the background, so you can close the terminal. Its log goes to `~/.fleetperch/daemon.log`. |
+| `fleetperch open` | Opens the dashboard in your browser, signed in (`--print` prints the one-time link instead). After the first time, a bookmark of `http://127.0.0.1:7420` works too. |
 | `fleetperch stop` / `fleetperch restart` | Stops or restarts the background monitor. `restart` keeps the port and options it was started with. |
 | `fleetperch update` | Installs the latest release and restarts the monitor (asks first; `--check` only looks). Installs from Homebrew, cargo or source are told the command that updates them. It contacts GitHub only when you run it. |
 | `fleetperch status` | Shows whether the monitor is running and which agents are detected. |

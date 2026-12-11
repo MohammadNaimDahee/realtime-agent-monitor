@@ -183,11 +183,17 @@ fn connect(window: &WebviewWindow, pause: &CheckMenuItem<tauri::Wry>, state: &Mo
         Ok((port, started)) => {
             state.port.store(port, Ordering::Relaxed);
             state.started_here.store(started, Ordering::Relaxed);
-            if let Ok(enabled) = monitor::notifications_enabled(port) {
+            if let Ok(enabled) = monitor::notifications_enabled(&state.dir, port) {
                 let _ = pause.set_checked(!enabled);
                 let _ = pause.set_enabled(true);
             }
-            match Url::parse(&format!("http://127.0.0.1:{port}/")) {
+            // Sign the webview in: `/auth` sets the dashboard cookie and redirects to `/`.
+            // Should that fail, the dashboard itself explains how to sign in.
+            let path = monitor::sign_in_path(&state.dir, port).unwrap_or_else(|e| {
+                eprintln!("{}: could not sign the window in: {e:#}", brand::NAME);
+                "/".to_owned()
+            });
+            match Url::parse(&format!("http://127.0.0.1:{port}{path}")) {
                 Ok(url) => {
                     if let Err(e) = window.navigate(url) {
                         show_error(window, &format!("Could not open the dashboard: {e}"));
@@ -271,6 +277,11 @@ mod tests {
         assert!(is_app_page(&url("tauri://localhost/index.html")));
         assert!(is_app_page(&url("http://tauri.localhost/index.html")));
         assert!(is_dashboard(&url("http://127.0.0.1:7420/sessions"), 7420));
+        // The sign-in link the window opens first.
+        assert!(is_dashboard(
+            &url("http://127.0.0.1:7420/auth?k=00ff"),
+            7420
+        ));
         assert!(!is_dashboard(&url("http://127.0.0.1:7421/"), 7420));
         assert!(!is_dashboard(&url("http://127.0.0.1:7420/"), 0));
         assert!(!is_dashboard(&url("http://localhost:7420/"), 7420));

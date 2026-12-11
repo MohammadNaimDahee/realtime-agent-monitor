@@ -501,6 +501,7 @@ mod tests {
         std::sync::Arc::new(crate::server::AppState::new(
             std::sync::Arc::new(std::sync::Mutex::new(store)),
             "secret-token".into(),
+            "ui-secret".into(),
             7420,
             false,
             3,
