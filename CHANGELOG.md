@@ -2,7 +2,9 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.3.0 - 2026-12-11
+
+Run `fleetperch init` after updating to add the new agents' hooks, then open the dashboard once with `fleetperch open`.
 
 ### Added
 

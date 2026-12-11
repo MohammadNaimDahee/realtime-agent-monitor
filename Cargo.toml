@@ -5,7 +5,7 @@ members = ["crates/fleetperch-core", "crates/fleetperch-adapters", "crates/fleet
 exclude = ["desktop"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/MohammadNaimDahee/realtime-agent-monitor"
@@ -32,8 +32,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 flate2 = "1"
 prost = "0.14"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "logs", "trace", "metrics"] }
-fleetperch-core = { path = "crates/fleetperch-core", version = "0.2.1" }
-fleetperch-adapters = { path = "crates/fleetperch-adapters", version = "0.2.1" }
+fleetperch-core = { path = "crates/fleetperch-core", version = "0.3.0" }
+fleetperch-adapters = { path = "crates/fleetperch-adapters", version = "0.3.0" }
 
 [profile.release]
 lto = "thin"

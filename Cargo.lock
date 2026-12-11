@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "fleetperch"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axoupdater",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "fleetperch-adapters"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "fleetperch-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
