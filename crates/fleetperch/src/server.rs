@@ -221,7 +221,8 @@ pub fn router(state: Shared) -> Router {
         .route("/notifications/test", post(test_notification))
         .route("/scope", post(set_scope))
         .route("/scope/purge", post(purge_scope))
-        .route("/hooks/{agent}", post(hook));
+        .route("/hooks/{agent}", post(hook))
+        .route("/ingest", post(crate::ingest::ingest));
     Router::new()
         .nest("/api", api)
         .route("/ws", get(ws))
@@ -265,7 +266,7 @@ async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-type ApiResult = Result<Response, ApiError>;
+pub(crate) type ApiResult = Result<Response, ApiError>;
 
 pub struct ApiError(anyhow::Error);
 
@@ -287,7 +288,7 @@ impl IntoResponse for ApiError {
 }
 
 /// Run a store query off the async runtime.
-async fn with_store<T: Send + 'static>(
+pub(crate) async fn with_store<T: Send + 'static>(
     st: &Shared,
     f: impl FnOnce(&mut Store) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, ApiError> {

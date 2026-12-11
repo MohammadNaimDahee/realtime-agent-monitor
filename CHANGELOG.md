@@ -2,6 +2,13 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `fleetperch run -- <command>`: monitor any terminal agent without an integration (output, typed lines, child processes, exit code). The program runs exactly as usual, also when the monitor is off.
+- **Replay** tab on every session: step through it with play/pause, 1×/4×/16× or skip-idle speed and a scrubber.
+
 ## 0.2.1 - 2026-12-11
 
 Run `fleetperch init` after updating: it adds one Claude Code hook for questions.

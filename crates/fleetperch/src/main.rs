@@ -4,8 +4,10 @@ mod approvals;
 mod daemon;
 mod desktop_notify;
 mod hook;
+mod ingest;
 mod init;
 mod paths;
+mod run;
 mod server;
 mod tailer;
 mod ui;
@@ -84,6 +86,15 @@ enum Command {
     },
     /// Show whether the monitor is running and which agents are detected.
     Status,
+    /// Run any terminal agent under the monitor: `fleetperch run -- aider --model x`.
+    Run {
+        /// Agent name shown in the dashboard (default: the program's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// The program and its arguments, after `--`.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Receive a hook payload on stdin (called by agents, not by people).
     #[command(hide = true)]
     Hook { agent: String },
@@ -95,6 +106,10 @@ fn main() -> Result<()> {
         // Hot path: no logging setup, no runtime.
         hook::run(agent, cli.data_dir.as_ref());
         return Ok(());
+    }
+    if let Command::Run { name, command } = &cli.cmd {
+        // No logging setup: the terminal belongs to the wrapped program.
+        std::process::exit(run::run(cli.data_dir.as_ref(), name.as_deref(), command));
     }
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -169,7 +184,7 @@ fn main() -> Result<()> {
         Command::Update { check, yes } => update::run(cli.data_dir.as_ref(), check, yes),
         Command::Uninstall { yes } => init::uninstall(yes),
         Command::Status => status(cli.data_dir),
-        Command::Hook { .. } => unreachable!(),
+        Command::Hook { .. } | Command::Run { .. } => unreachable!(),
     }
 }
 

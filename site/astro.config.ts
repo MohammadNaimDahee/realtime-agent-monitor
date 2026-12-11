@@ -42,6 +42,7 @@ export default defineConfig({
           items: [
             { label: 'Overview', link: '/docs/' },
             { label: 'Getting started', link: '/docs/getting-started/' },
+            { label: 'Commands', link: '/docs/commands/' },
             { label: 'FAQ', link: '/docs/faq/' },
           ],
         },

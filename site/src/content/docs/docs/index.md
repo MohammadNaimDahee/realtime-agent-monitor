@@ -18,6 +18,7 @@ Claude Code and Codex CLI work end to end. OpenCode and GitHub Copilot CLI are p
 ## Where do I start?
 
 - [Getting started](/docs/getting-started/): build from source, first run, optional hooks and how to undo them.
+- [Commands](/docs/commands/): every `fleetperch` command, including `fleetperch run` for agents without an integration, and session replay.
 - [FAQ](/docs/faq/): short answers to the common questions.
 
 ## Which AI coding agents does FleetPerch monitor?
