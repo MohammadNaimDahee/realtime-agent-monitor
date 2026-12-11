@@ -315,6 +315,7 @@ async fn start(
         import_days,
     ));
     state.remote.load(&dir);
+    let _ = state.db_path.set(dir.join("fleetperch.db"));
     paths::write_daemon_info(
         &dir,
         &paths::DaemonInfo {

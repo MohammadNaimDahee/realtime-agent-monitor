@@ -46,6 +46,8 @@ pub struct AppState {
     last_question: Mutex<HashMap<String, i64>>,
     /// Signalled by `POST /api/shutdown` (`fleetperch stop`).
     pub shutdown: tokio::sync::Notify,
+    /// The database file, for read-only side connections (exports).
+    pub db_path: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -90,6 +92,7 @@ impl AppState {
             last_notified: Mutex::new(HashMap::new()),
             last_question: Mutex::new(HashMap::new()),
             shutdown: tokio::sync::Notify::new(),
+            db_path: std::sync::OnceLock::new(),
         }
     }
 
@@ -401,7 +404,17 @@ async fn export_session(
     Query(q): Query<ExportQuery>,
 ) -> ApiResult {
     let format = q.format.unwrap_or(export::Format::Md);
-    let Some((session, events)) = with_store(&st, move |s| export::load(s, &id)).await? else {
+    // A whole session can be large: read it on its own read-only connection so hooks and
+    // tailers never wait on the shared store while it loads.
+    let loaded = match st.db_path.get().cloned() {
+        Some(db) => tokio::task::spawn_blocking(move || {
+            export::load(&fleetperch_core::store::Store::open_reader(&db)?, &id)
+        })
+        .await
+        .map_err(anyhow::Error::from)??,
+        None => with_store(&st, move |s| export::load(s, &id)).await?,
+    };
+    let Some((session, events)) = loaded else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let name = export::file_name(&session.id, format);

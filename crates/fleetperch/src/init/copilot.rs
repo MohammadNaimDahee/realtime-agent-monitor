@@ -122,6 +122,34 @@ pub fn install(yes: bool) -> Result<()> {
     Ok(())
 }
 
+/// For `doctor`: whether FleetPerch's Copilot hooks file is present and current.
+pub enum HooksState {
+    NoCopilot,
+    NotInstalled,
+    Current,
+    Outdated,
+}
+
+pub fn hooks_state() -> HooksState {
+    let Some(path) = hooks_path() else {
+        return HooksState::NoCopilot;
+    };
+    if !path
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(Path::exists)
+    {
+        return HooksState::NoCopilot;
+    }
+    match read_json(&path) {
+        Ok(v) if is_ours(&v) => match hook_exe() {
+            Ok(exe) if hooks_config(&exe) == v => HooksState::Current,
+            _ => HooksState::Outdated,
+        },
+        _ => HooksState::NotInstalled,
+    }
+}
+
 pub fn check() -> Result<()> {
     let Some(path) = hooks_path() else {
         return Ok(());

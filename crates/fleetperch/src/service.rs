@@ -82,6 +82,30 @@ pub struct Launch {
     pub no_notify: bool,
     /// Where stdout/stderr go (supervised kinds; the others use `start -d`'s own log).
     pub log: PathBuf,
+    /// Agent-location variables set in the installing shell. launchd and the systemd user
+    /// manager don't inherit the shell's environment, so they are written into the service.
+    pub env: Vec<(String, String)>,
+}
+
+/// Variables that tell FleetPerch where agents keep their data.
+pub const AGENT_ENV: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "COPILOT_HOME",
+    "OPENCODE_DATA_DIR",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+];
+
+/// The `AGENT_ENV` variables set (and non-empty) right now.
+pub fn agent_env() -> Vec<(String, String)> {
+    AGENT_ENV
+        .iter()
+        .filter_map(|k| {
+            let v = std::env::var(k).ok()?;
+            (!v.trim().is_empty()).then(|| ((*k).to_owned(), v))
+        })
+        .collect()
 }
 
 impl Launch {
@@ -138,6 +162,18 @@ pub fn launchd_plist(label: &str, l: &Launch) -> String {
         args.push_str(&format!("        <string>{}</string>\n", xml_escape(&a)));
     }
     let log = xml_escape(&l.log.to_string_lossy());
+    let mut env = String::new();
+    if !l.env.is_empty() {
+        env.push_str("    <key>EnvironmentVariables</key>\n    <dict>\n");
+        for (k, v) in &l.env {
+            env.push_str(&format!(
+                "        <key>{}</key>\n        <string>{}</string>\n",
+                xml_escape(k),
+                xml_escape(v)
+            ));
+        }
+        env.push_str("    </dict>\n");
+    }
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -148,7 +184,7 @@ pub fn launchd_plist(label: &str, l: &Launch) -> String {
     <key>ProgramArguments</key>
     <array>
 {args}    </array>
-    <key>RunAtLoad</key>
+{env}    <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <dict>
@@ -206,7 +242,7 @@ pub fn systemd_unit(l: &Launch) -> String {
          \n\
          [Service]\n\
          Type=simple\n\
-         ExecStart={exec}\n\
+         {env}ExecStart={exec}\n\
          Restart=on-failure\n\
          RestartSec=10\n\
          StandardOutput=append:{log}\n\
@@ -216,6 +252,11 @@ pub fn systemd_unit(l: &Launch) -> String {
          WantedBy=default.target\n",
         name = brand::NAME,
         home = env!("CARGO_PKG_HOMEPAGE"),
+        env = l
+            .env
+            .iter()
+            .map(|(k, v)| format!("Environment={}\n", systemd_word(&format!("{k}={v}"))))
+            .collect::<String>(),
     )
 }
 
@@ -479,7 +520,7 @@ pub fn restart_managed(data_dir: Option<&PathBuf>) -> Result<Option<DaemonInfo>>
     match inst.kind {
         Kind::LaunchAgent => {
             let target = format!("{}/{}", launchd_domain()?, brand::SERVICE_LABEL);
-            if run("launchctl", &["kickstart", &target]).is_err() {
+            if run("launchctl", &["kickstart", "-k", &target]).is_err() {
                 // Not loaded (for example after `launchctl bootout`): load it again.
                 run(
                     "launchctl",
@@ -541,6 +582,7 @@ fn install(data_dir: Option<&PathBuf>, yes: bool, port: u16, no_notify: bool) ->
         port,
         no_notify,
         log: dir.join("daemon.log"),
+        env: agent_env(),
     };
 
     let (location, content, then) = match kind {
@@ -787,6 +829,7 @@ mod tests {
             data_dir: None,
             port: brand::DEFAULT_PORT,
             no_notify: false,
+            env: vec![],
             log: PathBuf::from("/Users/me/.fleetperch/daemon.log"),
         }
     }
@@ -821,6 +864,20 @@ mod tests {
         ));
         assert!(p.contains("<string>--port</string>\n        <string>7500</string>"));
         assert!(p.contains("<string>--no-notify</string>"));
+    }
+
+    #[test]
+    fn agent_locations_are_written_into_the_service() {
+        let mut l = launch();
+        l.env = vec![("CODEX_HOME".into(), "/data/my codex&co".into())];
+        let plist = launchd_plist("com.example", &l);
+        assert!(plist.contains("<key>EnvironmentVariables</key>"));
+        assert!(
+            plist.contains("<key>CODEX_HOME</key>\n        <string>/data/my codex&amp;co</string>")
+        );
+        let unit = systemd_unit(&l);
+        assert!(unit.contains("Environment=\"CODEX_HOME=/data/my codex&co\"\nExecStart="));
+        assert!(!launchd_plist("com.example", &launch()).contains("EnvironmentVariables"));
     }
 
     #[test]

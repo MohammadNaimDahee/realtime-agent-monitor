@@ -213,7 +213,6 @@ function Header({ s, sm, now }: { s: Session; sm?: SessionSummary; now: number }
   );
 }
 
-/** Stop (or resume) recording this one session. Already-recorded activity is kept. */
 /** Download this session as Markdown or JSON. Plain links: the browser saves the file. */
 function ExportMenu({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
@@ -251,6 +250,7 @@ function ExportMenu({ id }: { id: string }) {
   );
 }
 
+/** Stop (or resume) recording this one session. Already-recorded activity is kept. */
 function MuteButton({ id }: { id: string }) {
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });

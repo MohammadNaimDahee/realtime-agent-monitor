@@ -344,31 +344,10 @@ fn agent_checks() -> Vec<Check> {
             ));
         }
     }
-    // Detected so people know they are seen; monitoring them is planned.
-    let home = dirs::home_dir();
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
-    let planned = [
-        ("OpenCode", data_home.map(|d| d.join("opencode"))),
-        ("GitHub Copilot CLI", home.map(|h| h.join(".copilot"))),
-    ];
-    for (name, path) in planned {
-        let Some(path) = path else { continue };
-        let state = if path.exists() {
-            "found, support is coming soon"
-        } else {
-            "not found"
-        };
-        v.push(Check::info(
-            format!("{name}: {state} ({})", path.display()),
-            None,
-        ));
-    }
     if found == 0 {
         v.push(Check::warn(
             "No supported agent's sessions found",
-            "run Claude Code or Codex once; set CLAUDE_CONFIG_DIR or CODEX_HOME if they keep data elsewhere",
+            "run a supported agent once; set CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME if it keeps data elsewhere",
         ));
     }
     v
@@ -382,7 +361,21 @@ fn integration_checks() -> Vec<Check> {
         "`{} init` shows the change and asks first (optional: instant alerts and dashboard approvals)",
         bin()
     );
-    vec![match init::hooks_state() {
+    let copilot = match init::copilot::hooks_state() {
+        init::copilot::HooksState::NoCopilot => {
+            Check::info("GitHub Copilot CLI hooks: Copilot CLI not found", None)
+        }
+        init::copilot::HooksState::Current => Check::ok("GitHub Copilot CLI hooks installed"),
+        init::copilot::HooksState::NotInstalled => Check::info(
+            "GitHub Copilot CLI hooks not installed (optional: instant finished/waiting alerts)",
+            Some(format!("`{} init` shows the file and asks first", bin())),
+        ),
+        init::copilot::HooksState::Outdated => Check::warn(
+            "GitHub Copilot CLI hooks are from another version or path",
+            format!("`{} init` updates them", bin()),
+        ),
+    };
+    let claude = match init::hooks_state() {
         HooksState::NoClaude => Check::info("Claude Code hooks: Claude Code not found", None),
         HooksState::Current => Check::ok(format!("Claude Code hooks installed ({settings})")),
         HooksState::NotInstalled => Check::warn(
@@ -397,7 +390,8 @@ fn integration_checks() -> Vec<Check> {
             format!("{settings} is not valid JSON"),
             "fix the file in an editor; FleetPerch never changes a file it can't parse",
         ),
-    }]
+    };
+    vec![claude, copilot]
 }
 
 #[cfg(test)]

@@ -733,20 +733,13 @@ fn parse_hook(p: &Value, now: i64) -> Batch {
             json!({ "stop_reason": p.get("stopReason") }),
         )),
         "notification" | "Notification" => {
-            let message = s(p, "message").unwrap_or("Copilot needs your attention");
             match s(p, "notification_type").unwrap_or("") {
-                // The prompt itself arrives as `permission.requested` in the session log, with
-                // its details; the hook only marks the session as waiting right away.
-                "permission_prompt" => patch.status = Some(SessionStatus::Waiting),
-                "elicitation_dialog" => b.events.push(Event::new(
-                    hook_id("ask"),
-                    sid,
-                    ID,
-                    ts,
-                    EventKind::PermissionRequest,
-                    one_line(message, 200),
-                    json!({ "message": message, "title": p.get("title") }),
-                )),
+                // The prompt or question itself arrives in the session log
+                // (`permission.requested`, `ask_user`) with its details; the hook only marks
+                // the session as waiting right away, so one prompt never makes two inbox items.
+                "permission_prompt" | "elicitation_dialog" => {
+                    patch.status = Some(SessionStatus::Waiting);
+                }
                 _ => {}
             }
         }

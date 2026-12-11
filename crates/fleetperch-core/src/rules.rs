@@ -52,7 +52,18 @@ struct ConflictTracker {
     edits: HashMap<String, Vec<RecentEdit>>,
     /// Last time a (path, session, session) overlap was raised, so it is raised once per window.
     raised: HashMap<(String, String, String), i64>,
+    /// When each session was first and last seen, and whether it ended: two sessions only
+    /// conflict when they were active at the same time (not one after the other, e.g. after
+    /// `/clear` or a new Codex session on the same task).
+    activity: HashMap<String, Activity>,
     since_sweep: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Activity {
+    first: i64,
+    last: i64,
+    ended: bool,
 }
 
 pub struct RulesEngine {
@@ -234,6 +245,7 @@ impl RulesEngine {
                 hits.push(hit);
             }
         }
+        self.conflicts.touch(ev);
         if ev.kind == EventKind::FileEdit {
             hits.extend(self.conflicts.check(ev));
         }
@@ -259,6 +271,31 @@ impl RulesEngine {
 }
 
 impl ConflictTracker {
+    /// Note that a session was active at `ev.ts` (every event, not only edits).
+    fn touch(&mut self, ev: &Event) {
+        let a = self
+            .activity
+            .entry(ev.session_id.clone())
+            .or_insert(Activity {
+                first: ev.ts,
+                last: ev.ts,
+                ended: false,
+            });
+        a.first = a.first.min(ev.ts);
+        a.last = a.last.max(ev.ts);
+        if ev.kind == EventKind::SessionEnd {
+            a.ended = true;
+        }
+    }
+
+    /// Both sessions were active at the same time and neither has ended.
+    fn concurrent(activity: &HashMap<String, Activity>, a: &str, b: &str) -> bool {
+        match (activity.get(a), activity.get(b)) {
+            (Some(x), Some(y)) => !x.ended && !y.ended && x.last > y.first && y.last > x.first,
+            _ => false,
+        }
+    }
+
     /// Record this edit; report other sessions that edited the same file within the window.
     fn check(&mut self, ev: &Event) -> Vec<RuleHit> {
         let mut hits = Vec::new();
@@ -268,6 +305,7 @@ impl ConflictTracker {
             for other in edits.iter() {
                 if other.session_id == ev.session_id
                     || (ev.ts - other.ts).abs() > FILE_CONFLICT_WINDOW_MS
+                    || !Self::concurrent(&self.activity, &other.session_id, &ev.session_id)
                     || hits.len() >= CONFLICT_HITS_PER_EVENT
                 {
                     continue;
@@ -310,6 +348,10 @@ impl ConflictTracker {
                 !v.is_empty()
             });
             self.raised.retain(|_, t| *t >= cutoff);
+            // Sessions quiet for a while can't conflict any more; if they wake up, they count
+            // as active again from then on.
+            self.activity
+                .retain(|_, a| a.last >= cutoff - FILE_CONFLICT_WINDOW_MS);
         }
         hits
     }
@@ -604,6 +646,38 @@ mod tests {
         )
     }
 
+    fn prompt(id: &str, sid: &str, agent: &str, ts: i64) -> Event {
+        Event::new(id, sid, agent, ts, EventKind::Prompt, "go", json!({}))
+    }
+
+    #[test]
+    fn sessions_one_after_another_do_not_conflict() {
+        let mut e = RulesEngine::new();
+        let min = 60_000;
+        // Edit, then /clear: a new session edits the same file 2 minutes later.
+        conflicts(&mut e, &edit("1", "old", "claude_code", 0, "/repo/a.rs"));
+        assert!(conflicts(
+            &mut e,
+            &edit("2", "new", "claude_code", 2 * min, "/repo/a.rs")
+        )
+        .is_empty());
+        // An ended session never conflicts, even if it was running alongside.
+        let mut e = RulesEngine::new();
+        e.evaluate(&prompt("p", "b", "codex", 0));
+        conflicts(&mut e, &edit("3", "a", "claude_code", min, "/repo/a.rs"));
+        e.evaluate(&Event::new(
+            "end",
+            "a",
+            "claude_code",
+            2 * min,
+            EventKind::SessionEnd,
+            "end",
+            json!({}),
+        ));
+        e.evaluate(&prompt("p2", "b", "codex", 3 * min));
+        assert!(conflicts(&mut e, &edit("4", "b", "codex", 4 * min, "/repo/a.rs")).is_empty());
+    }
+
     fn conflicts(e: &mut RulesEngine, ev: &Event) -> Vec<RuleHit> {
         e.evaluate(ev)
             .into_iter()
@@ -615,6 +689,8 @@ mod tests {
     fn two_sessions_editing_one_file_conflict_once() {
         let mut e = RulesEngine::new();
         let min = 60_000;
+        // Both sessions are already running when the edits start.
+        e.evaluate(&prompt("p2", "sess-bbbb2222", "codex", 0));
         assert!(conflicts(
             &mut e,
             &edit("1", "sess-aaaa1111", "claude_code", 0, "/repo/src/a.rs")
@@ -681,7 +757,8 @@ mod tests {
     #[test]
     fn multi_file_edits_are_checked_per_file() {
         let mut e = RulesEngine::new();
-        conflicts(&mut e, &edit("1", "s1", "claude_code", 0, "/repo/b.rs"));
+        e.evaluate(&prompt("p2", "s2", "codex", 0));
+        conflicts(&mut e, &edit("1", "s1", "claude_code", 1, "/repo/b.rs"));
         let codex = Event::new(
             "2",
             "s2",

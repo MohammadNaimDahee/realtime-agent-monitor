@@ -1,7 +1,7 @@
 //! `fleetperch init` / `fleetperch uninstall`: add or remove agent hooks with consent.
 //! Edits are merged (never overwrite), backed up, atomic, idempotent and fully reversible.
 
-mod copilot;
+pub mod copilot;
 
 use anyhow::{Context, Result};
 use fleetperch_core::brand;

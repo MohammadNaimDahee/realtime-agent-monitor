@@ -405,7 +405,12 @@ fn copilot_hooks() {
         "Notification",
         serde_json::json!({ "notification_type": "elicitation_dialog", "message": "Pick one" }),
     );
-    assert_eq!(kinds(&ask), vec![EventKind::PermissionRequest]);
+    // Same for questions: `ask_user` in the log carries the question and its choices.
+    assert!(ask.events.is_empty(), "no duplicate inbox item");
+    assert_eq!(
+        ask.sessions[0].status,
+        Some(fleetperch_core::SessionStatus::Waiting)
+    );
     let bg = hook(
         "Notification",
         serde_json::json!({ "notification_type": "agent_idle", "message": "bg" }),

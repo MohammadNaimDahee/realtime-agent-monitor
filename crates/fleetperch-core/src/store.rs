@@ -210,6 +210,24 @@ impl Store {
         Self::init(conn)
     }
 
+    /// A second, read-only connection for long reads (exports), so they don't hold the
+    /// daemon's writer while hooks and tailers wait. WAL lets it read alongside the writer.
+    /// No migrations: the daemon's own connection has already run them.
+    pub fn open_reader(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("opening {} read-only", path.display()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self {
+            conn,
+            rules: RulesEngine::new(),
+            scope: Scope::default(),
+            context_alert: CONTEXT_ALERT_DEFAULT,
+        })
+    }
+
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -1579,6 +1597,33 @@ mod tests {
     }
 
     #[test]
+    fn reader_connection_sees_the_writers_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("fleetperch.db");
+        let mut w = Store::open(&db).unwrap();
+        let ev = Event::new("e1", "s1", "codex", 1, EventKind::Prompt, "hi", json!({}));
+        w.ingest(
+            Batch {
+                sessions: vec![],
+                events: vec![ev],
+            },
+            1,
+        )
+        .unwrap();
+        let r = Store::open_reader(&db).unwrap();
+        let got = r
+            .events_filtered(&EventFilter {
+                session_id: "s1",
+                limit: i64::MAX,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        // It is read-only.
+        assert!(r.conn.execute("DELETE FROM events", []).is_err());
+    }
+
+    #[test]
     fn two_live_sessions_editing_one_file_raise_a_warning() {
         let mut st = Store::open_in_memory().unwrap();
         let now = 1_000_000_000;
@@ -1599,7 +1644,19 @@ mod tests {
         };
         let first = st
             .ingest(
-                batch(vec![edit("e1", "s1", "claude_code", now - 60_000)]),
+                // s2 is already running when s1 edits: the two sessions overlap.
+                batch(vec![
+                    Event::new(
+                        "p2",
+                        "s2",
+                        "codex",
+                        now - 120_000,
+                        EventKind::Prompt,
+                        "go",
+                        json!({}),
+                    ),
+                    edit("e1", "s1", "claude_code", now - 60_000),
+                ]),
                 now,
             )
             .unwrap();

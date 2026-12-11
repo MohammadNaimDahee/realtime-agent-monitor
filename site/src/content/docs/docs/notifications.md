@@ -19,7 +19,7 @@ The same alerts as [desktop notifications](/docs/attention-inbox/#will-i-get-a-d
 
 Warnings and info stay in the Inbox. At most one message per session every 15 seconds.
 
-By default a message contains only the alert title and the agent's name, for example *Claude Code: Waiting for your approval*. Turn on **Include details** to also send what the alert is about (the command, file or question). Either way the text goes through the same secret redaction as everything else FleetPerch stores, and is cut to 300 characters.
+By default a message contains only the alert title and the agent's name, for example *Claude Code: Waiting for your approval*. The generic webhook's JSON also carries the agent id, the rule id, the severity and the time. Turn on **Include details** to also send what the alert is about (the command, file or question). Either way the text goes through the same secret redaction as everything else FleetPerch stores, and is cut to 300 characters.
 
 ## These send data off your machine
 

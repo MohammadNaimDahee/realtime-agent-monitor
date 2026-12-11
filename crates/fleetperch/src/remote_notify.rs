@@ -173,7 +173,8 @@ impl Message {
             a.severity,
             &a.agent,
             &a.rule_id,
-            &a.session_id,
+            // The session id only goes out with details on.
+            if details { &a.session_id } else { "" },
             a.ts,
             false,
         )
