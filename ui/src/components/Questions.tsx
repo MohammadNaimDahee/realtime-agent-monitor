@@ -37,7 +37,8 @@ export function readQuestions(v: unknown): AgentQuestion[] {
 
 /** Where the user answers a question the dashboard can't answer for this agent. */
 function answerHint(agent: string, blocking: boolean): string {
-  const name = agent === "codex" ? "Codex" : agent === "claude-code" ? "Claude Code" : "the agent";
+  const name =
+    agent === "codex" ? "Codex" : agent === "claude-code" ? "Claude Code" : agent === "copilot" ? "Copilot" : "the agent";
   if (agent === "claude-code") return "Answer in Claude Code's terminal. To answer here instead, turn on “Answer from the dashboard” in Settings.";
   const how = blocking ? `choose it in ${name}'s terminal` : `type it as your next message to ${name}`;
   return `${name} doesn't let other apps answer its questions, so ${how}. Click an option to copy it.`;

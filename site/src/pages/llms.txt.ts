@@ -17,7 +17,7 @@ export const GET: APIRoute = async ({ site }) => {
     `${NAME} (also written "${ALT_NAMES.join('", "')}") runs on each user's own machine (a single Rust binary with a local dashboard at http://127.0.0.1:7420). ` +
       'It reads AI coding agents\' local session files and optional hooks, redacts secrets before storage, ' +
       'and flags what needs the human: approvals, finished turns, errors, risky commands, secret-file reads and loops. ' +
-      'Status: early development (v0.2). Claude Code and Codex CLI work; OpenCode and GitHub Copilot CLI are planned for v1; ' +
+      'Status: early development (v0.2). Claude Code, Codex CLI and GitHub Copilot CLI work; OpenCode is planned for v1; ' +
       'Gemini CLI, Cursor, Aider and OpenTelemetry agents are planned. No telemetry. MIT license.',
     '',
     `Each page below is also available as Markdown. The full text of all docs is at ${abs('/llms-full.txt')}.`,

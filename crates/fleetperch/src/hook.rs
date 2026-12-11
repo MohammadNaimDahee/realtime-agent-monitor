@@ -15,8 +15,8 @@ const MAX_PAYLOAD: u64 = 4 * 1024 * 1024;
 const PROMPT_READ_TIMEOUT: Duration = Duration::from_secs(320);
 const MAX_RESPONSE: u64 = 64 * 1024;
 
-pub fn run(agent: &str, data_dir: Option<&std::path::PathBuf>) {
-    if let Err(e) = try_run(agent, data_dir) {
+pub fn run(agent: &str, event: Option<&str>, data_dir: Option<&std::path::PathBuf>) {
+    if let Err(e) = try_run(agent, event, data_dir) {
         // Never surface errors to the agent; log only when debugging.
         if std::env::var_os("FLEETPERCH_DEBUG").is_some() {
             eprintln!("{} hook: {e:#}", brand::BIN);
@@ -24,13 +24,20 @@ pub fn run(agent: &str, data_dir: Option<&std::path::PathBuf>) {
     }
 }
 
-fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result<()> {
+fn try_run(
+    agent: &str,
+    event: Option<&str>,
+    data_dir: Option<&std::path::PathBuf>,
+) -> anyhow::Result<()> {
     let mut body = Vec::new();
     std::io::stdin().take(MAX_PAYLOAD).read_to_end(&mut body)?;
     let dir = paths::data_dir(data_dir)?;
     let Some(info) = paths::read_daemon_info(&dir) else {
         return Ok(()); // daemon not running: nothing to do
     };
+    if let Some(event) = event {
+        body = with_event_name(&body, event)?;
+    }
     let token = std::fs::read_to_string(dir.join("token"))?
         .trim()
         .to_owned();
@@ -70,6 +77,21 @@ fn try_run(agent: &str, data_dir: Option<&std::path::PathBuf>) -> anyhow::Result
         out.flush()?;
     }
     Ok(())
+}
+
+/// Add `hook_event_name` to a payload that lacks it (Copilot CLI's camelCase payloads don't
+/// name their event, so the hook command passes it as `--event`). An existing name wins.
+fn with_event_name(body: &[u8], event: &str) -> anyhow::Result<Vec<u8>> {
+    if event.is_empty() || !event.chars().all(|c| c.is_ascii_alphanumeric()) {
+        anyhow::bail!("invalid event name");
+    }
+    let mut v: serde_json::Value = serde_json::from_slice(body)?;
+    let Some(obj) = v.as_object_mut() else {
+        anyhow::bail!("hook payload is not a JSON object");
+    };
+    obj.entry("hook_event_name")
+        .or_insert_with(|| serde_json::Value::String(event.to_owned()));
+    Ok(serde_json::to_vec(&v)?)
 }
 
 /// Prompts the dashboard may answer: permission prompts, and Claude Code's questions (which
@@ -118,6 +140,20 @@ mod tests {
         assert_eq!(decision_from_response(b"garbage"), None);
         let answer = b"HTTP/1.1 200 OK\r\n\r\n{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"updatedInput\":{}}}";
         assert!(decision_from_response(answer).is_some());
+    }
+
+    #[test]
+    fn event_name_is_added_but_never_overrides() {
+        let out = super::with_event_name(br#"{"sessionId":"s"}"#, "agentStop").unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["hook_event_name"], "agentStop");
+        let out = super::with_event_name(br#"{"hook_event_name":"Notification"}"#, "notification")
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["hook_event_name"], "Notification");
+        assert!(super::with_event_name(b"{}", "a b").is_err());
+        assert!(super::with_event_name(b"[]", "agentStop").is_err());
+        assert!(super::with_event_name(b"nope", "agentStop").is_err());
     }
 
     #[test]

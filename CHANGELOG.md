@@ -2,6 +2,12 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **GitHub Copilot CLI support.** Sessions under `~/.copilot/session-state/` show up live: prompts, replies, shell commands with exit codes, file edits, MCP calls, subagents, permission prompts, questions and token usage. `fleetperch init` can add optional hooks (in their own file, `~/.copilot/hooks/fleetperch.json`) for instant "finished" and "waiting" alerts; `fleetperch uninstall` removes them.
+
 ## 0.2.1 - 2026-12-11
 
 Run `fleetperch init` after updating: it adds one Claude Code hook for questions.

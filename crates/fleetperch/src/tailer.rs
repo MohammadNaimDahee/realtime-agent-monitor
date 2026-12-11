@@ -135,3 +135,64 @@ pub fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
     // A panic while holding the lock leaves the SQLite connection usable; recover.
     store.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleetperch_adapters::copilot::Copilot;
+    use std::io::Write;
+
+    const SID: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn fixture() -> Vec<u8> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/copilot/session-state")
+            .join(SID)
+            .join("events.jsonl");
+        std::fs::read(p).unwrap()
+    }
+
+    /// Tail `bytes` written in pieces of `chunk` bytes; return the stored event ids in order.
+    fn tail_in_chunks(bytes: &[u8], chunk: usize, tag: &str) -> Vec<String> {
+        let root = std::env::temp_dir().join(format!("fp-tail-{}-{tag}", std::process::id()));
+        let file = root.join(SID).join("events.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let adapter = Copilot {
+            root: Some(root.clone()),
+        };
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        let mut ids = Vec::new();
+        let mut out = std::fs::File::create(&file).unwrap();
+        assert_eq!(scan(&adapter, None), vec![file.clone()]);
+        assert!(owner(
+            &[Box::new(Copilot {
+                root: Some(root.clone())
+            }) as Box<dyn Adapter>],
+            &file
+        )
+        .is_some());
+        for piece in bytes.chunks(chunk) {
+            out.write_all(piece).unwrap();
+            out.flush().unwrap();
+            let got = process_file(&store, &adapter, &file).unwrap();
+            ids.extend(got.events.into_iter().map(|e| e.id));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        ids
+    }
+
+    #[test]
+    fn chunked_tailing_equals_whole_file_and_waits_for_partial_lines() {
+        let bytes = fixture();
+        let whole = tail_in_chunks(&bytes, bytes.len(), "whole");
+        assert!(whole.len() > 20);
+        for chunk in [1, 7, 64, 333] {
+            assert_eq!(
+                tail_in_chunks(&bytes, chunk, &chunk.to_string()),
+                whole,
+                "chunk size {chunk}"
+            );
+        }
+    }
+}

@@ -1,6 +1,8 @@
 //! `fleetperch init` / `fleetperch uninstall`: add or remove agent hooks with consent.
 //! Edits are merged (never overwrite), backed up, atomic, idempotent and fully reversible.
 
+mod copilot;
+
 use anyhow::{Context, Result};
 use fleetperch_core::brand;
 use serde_json::{json, Map, Value};
@@ -77,16 +79,26 @@ fn claude_settings_path() -> Option<PathBuf> {
         .map(|d| d.join("settings.json"))
 }
 
-fn hook_command() -> Result<String> {
+/// The binary hooks should run: this one, by its canonical path.
+fn hook_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locating the fleetperch binary")?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    if exe.components().any(|c| c.as_os_str() == "target") {
-        eprintln!(
-            "note: hooks will point at a development build ({}).",
-            exe.display()
-        );
+    Ok(exe.canonicalize().unwrap_or(exe))
+}
+
+/// Say so once per `init` when the hooks would point at a `cargo build` output.
+fn note_dev_build() {
+    if let Ok(exe) = hook_exe() {
+        if exe.components().any(|c| c.as_os_str() == "target") {
+            eprintln!(
+                "note: hooks will point at a development build ({}).",
+                exe.display()
+            );
+        }
     }
-    Ok(format!("\"{}\" hook claude-code", exe.display()))
+}
+
+fn hook_command() -> Result<String> {
+    Ok(format!("\"{}\" hook claude-code", hook_exe()?.display()))
 }
 
 fn is_ours(entry: &Value) -> bool {
@@ -213,7 +225,13 @@ pub fn install(yes: bool) -> Result<()> {
         );
     }
     println!();
+    note_dev_build();
+    install_claude(yes)?;
+    println!();
+    copilot::install(yes)
+}
 
+fn install_claude(yes: bool) -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };
@@ -278,6 +296,11 @@ pub fn install(yes: bool) -> Result<()> {
 /// After an update: if the user installed our hooks and this version would write them
 /// differently, say so. Never changes anything (that stays `init`, with consent).
 pub fn check() -> Result<()> {
+    check_claude()?;
+    copilot::check()
+}
+
+fn check_claude() -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };
@@ -312,6 +335,11 @@ pub fn check() -> Result<()> {
 }
 
 pub fn uninstall(yes: bool) -> Result<()> {
+    uninstall_claude(yes)?;
+    copilot::uninstall(yes)
+}
+
+fn uninstall_claude(yes: bool) -> Result<()> {
     let Some(path) = claude_settings_path() else {
         return Ok(());
     };
