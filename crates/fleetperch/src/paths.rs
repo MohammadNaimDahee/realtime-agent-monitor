@@ -183,6 +183,8 @@ mod tests {
         assert_eq!(stable_exe(p), p);
     }
 
+    // Homebrew exists only on macOS and Linux (its paths use `/`).
+    #[cfg(unix)]
     #[test]
     fn homebrew_cellar_path_maps_to_prefix_bin() {
         let root = scratch("brew");
