@@ -2,6 +2,8 @@
 
 > **FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot.**
 
+**Website and docs: [fleetperch.com](https://fleetperch.com)**
+
 ![FleetPerch overview: live sessions, agent activity and an attention inbox](docs/screenshots/overview.png)
 
 FleetPerch (one word, sometimes written "Fleet Perch"; also known as Realtime Agent Monitor) watches every AI coding agent on your machine and shows, as it happens:

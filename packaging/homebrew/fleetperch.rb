@@ -11,7 +11,7 @@
 #   gh release download vX.Y.Z -p sha256.sum -O -
 class Fleetperch < Formula
   desc "FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot."
-  homepage "https://mohammadnaimdahee.github.io/realtime-agent-monitor/"
+  homepage "https://fleetperch.com/"
   version "0.3.0"
   if OS.mac?
     if Hardware::CPU.arm?

@@ -9,7 +9,7 @@ version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/MohammadNaimDahee/realtime-agent-monitor"
-homepage = "https://mohammadnaimdahee.github.io/realtime-agent-monitor/"
+homepage = "https://fleetperch.com/"
 description = "FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot."
 
 [workspace.dependencies]
