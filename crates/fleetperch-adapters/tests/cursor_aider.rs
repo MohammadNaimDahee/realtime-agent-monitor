@@ -198,10 +198,9 @@ fn aider_chat_history() {
 
     let edit = b.events.iter().find(|e| e.kind == FileEdit).unwrap();
     assert_eq!(edit.payload["relative_path"], "app.py");
-    assert!(edit.payload["path"]
-        .as_str()
-        .unwrap()
-        .ends_with("aider/app.py"));
+    // Compare path components so `\` on Windows matches too.
+    assert!(std::path::Path::new(edit.payload["path"].as_str().unwrap())
+        .ends_with(std::path::Path::new("aider").join("app.py")));
     assert_eq!(edit.payload["edits"][0]["old_string"], "def main():");
 
     let usage: Vec<_> = b.events.iter().filter(|e| e.kind == Usage).collect();
