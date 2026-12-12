@@ -1,0 +1,320 @@
+# Builds the FleetPerch desktop app (Tauri 2, desktop/) for a release tag and attaches the
+# installers to the GitHub Release that dist (v-release.yml) creates for the same tag.
+#
+# - Trigger: pushing a `v*` tag (together with v-release.yml), or by hand with a tag, to
+#   rebuild and re-upload (`gh workflow run desktop.yml -f tag=vX.Y.Z`).
+# - dist creates the release only after all its own builds pass, so the `publish` job waits
+#   for it (up to 90 minutes) and then uploads with `gh release upload --clobber`. If dist
+#   fails, no release appears and `publish` fails; the installers stay downloadable as this
+#   run's artifacts for 14 days.
+# - Pre-release tags (vX.Y.Z-rc.N) build and upload too: dist marks their release as a
+#   pre-release, and an RC is how the whole pipeline (including this upload) gets tested.
+#   Windows MSI needs a numeric version, so RCs ship only the NSIS installer on Windows.
+# - macOS: ad-hoc signed (bundle.macOS.signingIdentity "-" in tauri.conf.json) unless the
+#   Apple secrets below exist; then Developer ID signed, and notarized when notary
+#   credentials exist too. See "Desktop app" in RELEASING.md.
+#
+# Third-party actions are pinned to a commit SHA (the comment names the release).
+name: Desktop app
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (e.g. v0.3.0). The tag's commit is built.
+        required: true
+        type: string
+      upload:
+        description: Upload the installers to that tag's GitHub Release
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Keep in step with desktop/Cargo.lock's tauri 2.x (the CLI bundles; the crate runs).
+  TAURI_CLI_VERSION: 2.13.1
+
+jobs:
+  prepare:
+    name: Check tag and versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      upload: ${{ steps.meta.outputs.upload }}
+    steps:
+      - name: Resolve the tag
+        id: meta
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          UPLOAD: ${{ github.event_name == 'push' || github.event.inputs.upload == 'true' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a release tag like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          version="${TAG#v}"
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "upload=$UPLOAD"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+      - name: Desktop versions must equal the tag
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          conf=$(jq -r .version desktop/tauri.conf.json)
+          # The first `version = "..."` in Cargo.toml is the [package] one.
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -n 1)
+          workspace=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "tag $VERSION | workspace $workspace | desktop/Cargo.toml $crate | desktop/tauri.conf.json $conf"
+          fail=0
+          for pair in "desktop/tauri.conf.json:$conf" "desktop/Cargo.toml:$crate" "Cargo.toml:$workspace"; do
+            if [ "${pair##*:}" != "$VERSION" ]; then
+              echo "::error file=${pair%%:*}::version ${pair##*:} does not match tag v$VERSION"
+              fail=1
+            fi
+          done
+          exit $fail
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Separate arm64 and x64 disk images rather than one universal one: each download
+          # is half the size, no lipo step for the sidecar, and they match the CLI's
+          # per-architecture archives. Both build on Apple silicon (x64 cross-compiles).
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            bundles: dmg
+          - target: x86_64-apple-darwin
+            runner: macos-15
+            bundles: dmg
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            bundles: msi,nsis
+          # 22.04 for an older glibc, so the .deb and AppImage run on more distributions.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            bundles: deb,appimage
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
+      - name: Install Linux build dependencies (WebKitGTK 4.1, tray, AppImage)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev build-essential file patchelf
+
+      - name: Install Rust (stable) for ${{ matrix.target }}
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET" --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          workspaces: |
+            . -> target
+            desktop -> target
+
+      - name: Cache the Tauri CLI
+        id: tauri-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/bin/cargo-tauri.exe
+          key: tauri-cli-${{ env.TAURI_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install the Tauri CLI
+        if: steps.tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
+
+      # The sidecar embeds ui/dist, so build the dashboard first (as .github/build-setup.yml
+      # does for the CLI release).
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.nvmrc
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - run: pnpm -C ui install --frozen-lockfile
+      - run: pnpm -C ui build
+
+      # desktop/binaries/fleetperch-<target>[.exe], exactly where tauri.conf.json's externalBin
+      # expects it.
+      - name: Build the fleetperch CLI sidecar
+        run: desktop/scripts/prepare-sidecar.sh --release --target "$TARGET"
+
+      # Developer ID signing and notarization switch on only when the secrets exist; otherwise
+      # tauri.conf.json's ad-hoc identity ("-") applies. Only non-empty values are exported,
+      # because Tauri treats a set-but-empty APPLE_SIGNING_IDENTITY or APPLE_CERTIFICATE as
+      # configured. The same secrets as the CLI's (CODESIGN_*) are accepted as a fallback.
+      - name: Configure Apple signing (only if secrets exist)
+        if: runner.os == 'macOS'
+        env:
+          CERT: ${{ secrets.APPLE_CERTIFICATE || secrets.CODESIGN_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD || secrets.CODESIGN_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || secrets.CODESIGN_IDENTITY }}
+          API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CERT" ] || [ -z "$IDENTITY" ]; then
+            echo "No Apple certificate secrets: the app is ad-hoc signed (users confirm the first launch)."
+            exit 0
+          fi
+          {
+            echo "APPLE_CERTIFICATE=$CERT"
+            echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PASSWORD"
+            echo "APPLE_SIGNING_IDENTITY=$IDENTITY"
+          } >> "$GITHUB_ENV"
+          if [ -n "$API_KEY_P8_BASE64" ] && [ -n "$API_KEY_ID" ] && [ -n "$API_ISSUER" ]; then
+            # Tauri wants the key ID in APPLE_API_KEY and the .p8 file in APPLE_API_KEY_PATH;
+            # the APPLE_API_KEY secret holds the base64 .p8 (as for notarize-macos.yml).
+            key="$RUNNER_TEMP/AuthKey_$API_KEY_ID.p8"
+            (umask 077 && printf '%s' "$API_KEY_P8_BASE64" | base64 --decode > "$key")
+            {
+              echo "APPLE_API_KEY=$API_KEY_ID"
+              echo "APPLE_API_ISSUER=$API_ISSUER"
+              echo "APPLE_API_KEY_PATH=$key"
+            } >> "$GITHUB_ENV"
+            echo "Developer ID signing and notarization (App Store Connect API key)."
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            {
+              echo "APPLE_ID=$APPLE_ID"
+              echo "APPLE_PASSWORD=$APPLE_PASSWORD"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            } >> "$GITHUB_ENV"
+            echo "Developer ID signing and notarization (Apple ID)."
+          else
+            echo "::warning::Developer ID signing without notarization: no notary credentials."
+          fi
+
+      - name: Pick the bundles (MSI needs a numeric version, so RCs skip it)
+        id: bundles
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          b="$BUNDLES"
+          if [ "$PRERELEASE" = true ]; then b="${b//msi,/}"; fi
+          echo "list=$b" >> "$GITHUB_OUTPUT"
+
+      - name: Build the app and installers
+        working-directory: desktop
+        env:
+          BUNDLE_LIST: ${{ steps.bundles.outputs.list }}
+        run: cargo tauri build --ci --target "$TARGET" --bundles "$BUNDLE_LIST"
+
+      - name: Remove the App Store Connect key
+        if: always() && runner.os == 'macOS'
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        run: |
+          app=$(find "desktop/target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier|flags'
+
+      - name: Collect installers
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/installers"
+          mkdir -p "$out"
+          bundle="desktop/target/$TARGET/release/bundle"
+          find "$bundle" -maxdepth 2 -type f \
+            \( -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \) \
+            -exec cp {} "$out/" \;
+          ls -l "$out"
+          test -n "$(ls -A "$out")"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/installers/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Attach to the GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.upload == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: installers
+          merge-multiple: true
+      - name: Checksums
+        working-directory: installers
+        run: |
+          set -euo pipefail
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          cat ./*.sha256
+      # dist runs `gh release create` only after every CLI build passed.
+      - name: Wait for dist to create the release
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 180); do
+            if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+              echo "release $TAG exists"
+              exit 0
+            fi
+            echo "waiting for release $TAG ($i/180)"
+            sleep 30
+          done
+          echo "::error::No GitHub Release for $TAG after 90 minutes. Check the Release (dist) run; re-run this workflow when the release exists."
+          exit 1
+      - name: Upload installers
+        run: gh release upload "$TAG" installers/* --clobber

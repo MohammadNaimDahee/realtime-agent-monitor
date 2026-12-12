@@ -1,0 +1,70 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+# Run locally with `cargo deny check` (install: `cargo install cargo-deny --locked`).
+# CI runs it on every pull request and push to main (.github/workflows/ci.yml).
+#
+# This checks the main workspace (CLI + crates). The desktop app (desktop/) has its own
+# Cargo.lock: check it with `cargo deny --manifest-path desktop/Cargo.toml check`.
+
+[graph]
+# Check every platform we ship, not just the host.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+# RustSec advisory database. Vulnerabilities, unsound crates and yanked versions fail the
+# check. Unmaintained crates fail only when we depend on them directly ("workspace"); a
+# transitive unmaintained crate is reported but does not block a PR we cannot fix.
+unmaintained = "workspace"
+yanked = "deny"
+# Add an entry only with a reason and a follow-up, e.g.
+# { id = "RUSTSEC-0000-0000", reason = "not reachable: we never call X; remove after Y" }
+ignore = [
+  # chrono is unmaintained, with no fixed release. Not a vulnerability: we use it only to
+  # format and parse timestamps. Follow-up: migrate to jiff or time.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained, not vulnerable; migrate to jiff/time later" },
+]
+
+[licenses]
+# Permissive licenses compatible with shipping MIT-licensed binaries. MPL-2.0 is
+# file-level copyleft: fine to link and ship unmodified; changes to MPL files would have
+# to be published. Anything else (GPL, AGPL, LGPL-only, SSPL, unknown) fails the check.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+# Our own crates are MIT; private ones (publish = false) need no license check.
+private = { ignore = true }
+
+[bans]
+# Duplicate versions are common in a dependency tree this size: report, don't fail.
+multiple-versions = "warn"
+# Wildcard requirements ("*") are not allowed, except path dependencies inside the repo.
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# Only crates.io. A git or alternative-registry dependency must be added here on purpose.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

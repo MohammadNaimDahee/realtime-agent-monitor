@@ -2,8 +2,10 @@
 
 Releases are built and published by [dist](https://axodotdev.github.io/cargo-dist/book/)
 (cargo-dist) from `.github/workflows/v-release.yml`. Pushing a tag that starts with `v`
-(for example `v0.2.0`) is the only thing that publishes. Pull requests run `dist plan`
-only, and push to `main` runs nothing.
+(for example `v0.2.0`) is the only thing that publishes. The same tag also runs
+`.github/workflows/desktop.yml`, which attaches the desktop app's installers to that release
+(see "Desktop app"). Pull requests and pushes to `main` run only the checks in
+`.github/workflows/ci.yml` (see "CI").
 
 Each release contains:
 
@@ -12,6 +14,10 @@ Each release contains:
   `x86_64-pc-windows-msvc`. Each archive has a `.sha256` file next to it.
 - `fleetperch-installer.sh` and `fleetperch-installer.ps1`
 - `sha256.sum` and `source.tar.gz`
+- the desktop app, added a few minutes later by `desktop.yml`: `FleetPerch_X.Y.Z_aarch64.dmg`,
+  `FleetPerch_X.Y.Z_x64.dmg`, `FleetPerch_X.Y.Z_x64_en-US.msi`, `FleetPerch_X.Y.Z_x64-setup.exe`,
+  `FleetPerch_X.Y.Z_amd64.AppImage` and `FleetPerch_X.Y.Z_amd64.deb`, each with a `.sha256`
+  file (they are not in `sha256.sum`, which dist writes before they exist)
 
 The installers write an install receipt, which `fleetperch update` (axoupdater) reads.
 
@@ -33,8 +39,10 @@ Never push the tag without the maintainer's explicit go-ahead (see `.claude/skil
 2. **Bump the version** (semver) in:
    - `Cargo.toml` → `[workspace.package] version = "X.Y.Z"`
    - `ui/package.json` → `"version": "X.Y.Z"`
+   - `desktop/Cargo.toml` → `version = "X.Y.Z"` and `desktop/tauri.conf.json` → `"version": "X.Y.Z"`
 
-   Then run `cargo check` so `Cargo.lock` updates.
+   Then run `cargo check` and `cargo check --manifest-path desktop/Cargo.toml` so both
+   `Cargo.lock` files update. `desktop.yml` fails when the desktop versions differ from the tag.
 3. **Update `CHANGELOG.md`.** Add a section headed `## X.Y.Z - YYYY-MM-DD`, written for
    users ("Added: Copilot CLI support"). dist uses this section as the GitHub release notes.
 4. **Check locally:**
@@ -53,8 +61,9 @@ Never push the tag without the maintainer's explicit go-ahead (see `.claude/skil
    ```
    The tag must equal the Cargo version with a `v` in front, or the `plan` job fails.
    A suffix such as `v0.2.0-rc.1` produces a GitHub pre-release.
-6. **Watch the run:** `gh run watch`. The release is created only after every platform
-   build succeeds. Then smoke-test an install:
+6. **Watch the runs:** `gh run watch` (two runs: Release and Desktop app). The release is
+   created only after every platform build succeeds; the desktop installers appear on it
+   shortly after. Then smoke-test an install:
    ```sh
    curl --proto '=https' --tlsv1.2 -LsSf https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/vX.Y.Z/fleetperch-installer.sh | sh
    fleetperch --version
@@ -62,6 +71,100 @@ Never push the tag without the maintainer's explicit go-ahead (see `.claude/skil
 
 If a build fails, the release is never created. Fix the problem, delete the tag
 (`git push --delete origin vX.Y.Z && git tag -d vX.Y.Z`), and tag again.
+
+## Desktop app (`desktop.yml`)
+
+`.github/workflows/desktop.yml` builds the Tauri app in `desktop/` for every `v*` tag and
+attaches the installers to the release dist creates for that tag. It builds on its own
+runners in parallel with dist, then its `publish` job waits (up to 90 minutes) until the
+release exists and uploads with `gh release upload --clobber`. If dist fails, there is no
+release to upload to and `publish` fails too; the installers stay on the run's page as
+artifacts for 14 days.
+
+| Target | Runner | Files |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | `macos-15` | `FleetPerch_X.Y.Z_aarch64.dmg` |
+| `x86_64-apple-darwin` | `macos-15` (cross-compiled) | `FleetPerch_X.Y.Z_x64.dmg` |
+| `x86_64-pc-windows-msvc` | `windows-latest` | `FleetPerch_X.Y.Z_x64_en-US.msi`, `FleetPerch_X.Y.Z_x64-setup.exe` |
+| `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `FleetPerch_X.Y.Z_amd64.AppImage`, `FleetPerch_X.Y.Z_amd64.deb` |
+
+Each job builds the dashboard, builds the `fleetperch` CLI for the target and places it as
+the sidecar (`desktop/scripts/prepare-sidecar.sh --release --target <triple>`), then runs
+`cargo tauri build --target <triple>` with the Tauri CLI version pinned in the workflow
+(`TAURI_CLI_VERSION`; keep it on the same 2.x line as `desktop/Cargo.lock`). macOS ships
+two disk images instead of one universal image: each is half the size and they match the
+CLI's per-architecture archives.
+
+- **Pre-releases** (`vX.Y.Z-rc.N`) build and upload too, to dist's pre-release. Windows
+  Installer requires a numeric version, so an RC ships the NSIS `-setup.exe` but no `.msi`.
+- **Re-run or rebuild** for an existing tag: `gh workflow run desktop.yml -f tag=vX.Y.Z`
+  (add `-f upload=false` to build without touching the release). The workflow file comes
+  from `main`, the code from the tag.
+
+### macOS: ad-hoc signing and the first launch
+
+Until a Developer ID certificate exists, the app is **ad-hoc signed**
+(`bundle.macOS.signingIdentity: "-"` in `desktop/tauri.conf.json`). Without any signature,
+Apple silicon Macs report a downloaded app as "damaged" and offer only to move it to the
+Bin. With the ad-hoc signature, macOS says it cannot verify the developer, and the user
+allows it once:
+
+- **macOS 15 (Sequoia) and later:** open the app once (it is blocked), then
+  **System Settings → Privacy & Security**, scroll to Security, **Open Anyway**, and confirm.
+- **macOS 14 and earlier:** Control-click (right-click) the app in Applications → **Open**
+  → **Open**. (macOS 15 removed this shortcut.)
+- From a terminal, either version: `xattr -dr com.apple.quarantine /Applications/FleetPerch.app`.
+
+The download page and the docs must say this until signing is on. Check a build with
+`codesign -dv FleetPerch.app` (`Signature=adhoc`) and
+`codesign --verify --deep --strict FleetPerch.app`.
+
+### macOS: enabling Developer ID signing and notarization
+
+The workflow switches it on by itself when the secrets exist; nothing to edit. It reads the
+same secrets as the CLI (see "Code signing and notarization" below), under either name:
+
+| Purpose | Secret (Tauri name, or the CLI's name as fallback) |
+| --- | --- |
+| Certificate (`base64` of the `.p12`) | `APPLE_CERTIFICATE` or `CODESIGN_CERTIFICATE` |
+| Its password | `APPLE_CERTIFICATE_PASSWORD` or `CODESIGN_CERTIFICATE_PASSWORD` |
+| Identity, `Developer ID Application: Name (TEAMID)` | `APPLE_SIGNING_IDENTITY` or `CODESIGN_IDENTITY` |
+| Notarization, API key (recommended) | `APPLE_API_KEY` (`base64` of the `.p8`), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` |
+| Notarization, Apple ID | `APPLE_ID`, `APPLE_PASSWORD` (app-specific), `APPLE_TEAM_ID` |
+
+With a certificate and identity, Tauri imports them into a temporary keychain and signs with
+the hardened runtime; with notary credentials too, it notarizes and staples the app. Only
+the certificate: signed, not notarized (the run warns). No secrets: ad-hoc, and the run
+still passes. The decoded API key is deleted at the end of the job. Test with an `-rc` tag,
+then check the downloaded app with
+`spctl --assess --type execute --verbose FleetPerch.app` ("source=Notarized Developer ID").
+
+Windows installers are not signed yet (SmartScreen warns: **More info → Run anyway**).
+Tauri can sign through `bundle.windows.signCommand` (for example with Azure Artifact
+Signing); see "Not set up yet".
+
+## CI (`ci.yml`)
+
+Every pull request and every push to `main` runs `.github/workflows/ci.yml`. A newer push
+to the same PR or branch cancels the older run. Jobs:
+
+- **Rust fmt + clippy** (Linux): `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- **Rust tests** on Linux, macOS and Windows: `cargo test --workspace --locked`. The
+  dashboard is not built (`build.rs` creates an empty `ui/dist`), which no test needs.
+- **cargo-deny**: advisories (RustSec), licenses, bans and sources, configured in
+  `deny.toml`. Run it locally with `cargo deny check`
+  (`cargo install cargo-deny --locked`). To accept an advisory, add it to
+  `[advisories] ignore` with a reason, never silently.
+- **Desktop app clippy** (macOS): the desktop crate depends on `fleetperch-core`, so a core
+  change can break it.
+- **Dashboard**: `pnpm -C ui typecheck`, `pnpm -C ui test` (Vitest), `pnpm -C ui build`.
+- **Website**: `pnpm -C site check`, `pnpm -C site build`.
+- **dist**: `dist generate --check` (fails when `v-release.yml` was edited by hand or not
+  regenerated) and `dist plan`, with the dist version from `dist-workspace.toml`.
+
+Rust jobs cache with `Swatinem/rust-cache`; only runs on `main` save the cache, so PRs
+reuse it without evicting each other. All third-party actions are pinned to a commit SHA.
 
 ## Distribution channels
 
@@ -344,3 +447,5 @@ A published version can be yanked but never replaced.
 - Windows arm64 build (`aarch64-pc-windows-msvc`; dist's Windows signing covers x64 only)
 - Automated winget PRs (a custom publish job running `komac update --submit` with a PAT secret)
 - npm trusted publishing (OIDC): a custom publish job, so npm no longer needs a manual publish
+- Desktop app: Windows code signing (`bundle.windows.signCommand`), Linux arm64 and Windows
+  arm64 builds, and the Tauri updater (needs its own signing key)

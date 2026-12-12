@@ -28,6 +28,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/fleetperch"]
+    "externalBin": ["binaries/fleetperch"],
+    "macOS": {
+      "signingIdentity": "-"
+    }
   }
 }

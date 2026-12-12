@@ -34,6 +34,8 @@ With a package manager:
 
 Homebrew asks you to trust a tap that is not part of Homebrew itself, once.
 
+Desktop app (preview): the same dashboard in its own window, with a tray icon. Download it from the [latest release](https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/latest): `.dmg` for macOS (Apple silicon or Intel), `.msi` or `-setup.exe` for Windows, `.AppImage` or `.deb` for Linux. The macOS app isn't notarized yet, so the first time, open it from System Settings → Privacy & Security → Open Anyway (macOS 15 and later), or Control-click the app and choose Open (macOS 14 and earlier).
+
 Then start it in the background and open the dashboard:
 
 ```sh

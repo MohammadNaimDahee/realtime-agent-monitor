@@ -7,7 +7,16 @@ All notable changes to FleetPerch are listed here. Versions follow [Semantic Ver
 ### Added
 
 - **Demo mode.** `fleetperch demo` opens a dashboard full of made-up Claude Code and Codex sessions, in a separate monitor with its own temporary folder and port. It never reads your real agents, hooks, settings or history, sends no notifications, and deletes its files when you press Ctrl-C.
+- **Desktop app in every release (preview).** Installers for macOS (`.dmg`, Apple silicon and Intel), Windows (`.msi`, `-setup.exe`) and Linux (`.AppImage`, `.deb`) are attached to each GitHub release. The macOS app is ad-hoc signed, not yet notarized: open it the first time from System Settings → Privacy & Security → Open Anyway.
 - **Getting started panel.** Until the first session is recorded, the overview shows which agents FleetPerch found on this machine, how to add the hooks (`fleetperch init`) and how to try the demo.
+
+### Fixed
+
+- Large numbers that round up now switch units: 999,960 tokens shows as "1M", not "1000K".
+
+### Security
+
+- Updated the bundled SQLite (rusqlite 0.41) for RUSTSEC-2026-0459: older SQLite could return uninitialized memory when opening a database with a crafted `-wal` file, which matters because FleetPerch reads OpenCode's database.
 
 ## 0.3.0 - 2026-12-11
 

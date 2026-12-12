@@ -115,9 +115,14 @@ export const clockSec = (ts: number) => new Date(ts).toLocaleTimeString([], { ho
 
 /** Compact counts: 1,284 / 12.9K / 4.2M. */
 export function compact(n: number): string {
-  if (n >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
-  if (n >= 1e4) return `${(n / 1e3).toFixed(1).replace(/\.0$/, "")}K`;
+  // Pick the unit after rounding, so 999_960 reads "1M", not "1000K".
+  const fmt = (v: number) => v.toFixed(1).replace(/\.0$/, "");
+  if (Math.abs(n) >= 1e4) {
+    for (const [div, unit] of [[1e3, "K"], [1e6, "M"], [1e9, "B"]] as const) {
+      const r = Number(fmt(n / div));
+      if (Math.abs(r) < 1000 || unit === "B") return `${fmt(n / div)}${unit}`;
+    }
+  }
   return n.toLocaleString();
 }
 export const tokens = compact;

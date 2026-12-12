@@ -60,7 +60,7 @@ This crate is not a member of the main Cargo workspace (it is listed in the root
 
 ## Status and known gaps
 
-- Verified: `cargo clippy --all-targets -- -D warnings` and `cargo test` on macOS (Apple silicon). Not yet run as a window on Linux or Windows, and not yet code-signed or notarized.
+- Verified: `cargo clippy --all-targets -- -D warnings` and `cargo test` on macOS (Apple silicon). Not yet run as a window on Linux or Windows. The macOS arm64 bundle builds with `cargo tauri build` and is ad-hoc signed; not yet Developer ID signed or notarized.
 - Links that the dashboard opens in a new window (`target="_blank"`) are not yet routed to the browser.
 - The tray uses the full-colour app icon; a monochrome macOS menu-bar (template) icon would look more native.
-- Not yet part of the cargo-dist release pipeline.
+- Released by `.github/workflows/desktop.yml` (not dist): each `v*` tag attaches `.dmg` (arm64, x64), `.msi`/`-setup.exe` and `.AppImage`/`.deb` to the GitHub Release. macOS builds are ad-hoc signed until a Developer ID certificate exists; see "Desktop app" in `RELEASING.md` for the first-launch step and how to enable signing.
