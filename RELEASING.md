@@ -67,12 +67,15 @@ If a build fails, the release is never created. Fix the problem, delete the tag
 
 | Channel | Status | What users run | Upgrade |
 | --- | --- | --- | --- |
-| Shell / PowerShell installer | live | `curl … \| sh`, `irm … \| iex` | `fleetperch update` |
-| crates.io | ready, manual | `cargo install fleetperch --locked` | `cargo install fleetperch --locked` |
-| Homebrew tap | ready, disabled | `brew install MohammadNaimDahee/tap/fleetperch` | `brew upgrade fleetperch` |
-| npm wrapper | ready, disabled | `npx fleetperch` or `npm i -g fleetperch` | `npm i -g fleetperch@latest` |
-| winget | manifests ready | `winget install FleetPerch.FleetPerch` | `winget upgrade --id FleetPerch.FleetPerch` |
-| Scoop | manifest ready | `scoop install fleetperch/fleetperch` | `scoop update fleetperch` |
+| Shell / PowerShell installer | live, automatic | `curl … \| sh`, `irm … \| iex` | `fleetperch update` |
+| Homebrew tap | live, automatic (from the release after 0.3.0) | `brew trust mohammadnaimdahee/tap`, `brew install MohammadNaimDahee/tap/fleetperch` | `brew upgrade fleetperch` |
+| Scoop bucket | live, automatic (Excavator) | `scoop install fleetperch/fleetperch` | `scoop update fleetperch` |
+| npm | live, manual publish | `npm i -g fleetperch` | `npm i -g fleetperch@latest` |
+| crates.io | live, manual publish | `cargo install fleetperch --locked` | `cargo install fleetperch --locked` |
+| winget | first PR in review (microsoft/winget-pkgs#504719) | `winget install FleetPerch.FleetPerch` | `winget upgrade --id FleetPerch.FleetPerch` |
+
+After every release, the manual steps are: npm (see below), crates.io (see below) and
+winget (`komac update`, see below). Homebrew, Scoop and the installers need nothing.
 
 `fleetperch update` recognizes Homebrew, Scoop, winget, npm and cargo installs and prints
 the right upgrade command instead of replacing a file that a package manager owns. Agent
@@ -100,51 +103,58 @@ lists its secrets and was checked with dist 0.34.0. The rules that apply to all 
 
 ## Homebrew
 
-1. Create the **public** repo `MohammadNaimDahee/homebrew-tap` with a README. The
-   `homebrew-` prefix is what makes `brew install MohammadNaimDahee/tap/fleetperch` work.
-2. Optional: seed it now with `packaging/homebrew/fleetperch.rb` (v0.2.1, same layout dist
-   generates) copied to `Formula/fleetperch.rb`. To refresh that file for another version,
-   take the four checksums from `gh release download vX.Y.Z -p sha256.sum -O -`.
-3. Create a fine-grained personal access token: Resource owner = you, Repository access =
-   only `homebrew-tap`, Permissions → Contents: **Read and write**. Choose an expiry and set
-   a reminder to rotate it. Save it as the repo secret `HOMEBREW_TAP_TOKEN`.
-4. Uncomment the Homebrew block in `dist-workspace.toml`, then `dist generate`. Check that
-   `dist plan` lists `fleetperch.rb` and that `v-release.yml` gained a
-   `publish-homebrew-formula` job.
-5. After the next release, check on a Mac:
-   ```sh
-   brew install MohammadNaimDahee/tap/fleetperch && fleetperch --version
-   brew audit --tap MohammadNaimDahee/tap    # optional lint
-   ```
+**Live.** The public repo `MohammadNaimDahee/homebrew-tap` holds `Formula/fleetperch.rb`
+(0.3.0 was committed by hand; `packaging/homebrew/fleetperch.rb` is a copy). Homebrew
+publishing is on in `dist-workspace.toml` (`installers` includes `homebrew`, `tap`,
+`publish-jobs = ["homebrew"]`), so every release after 0.3.0 generates the formula and the
+`publish-homebrew-formula` job commits it to the tap.
+
+- Secret `HOMEBREW_TAP_TOKEN`: fine-grained PAT `fleetperch-homebrew-tap`, repository
+  `homebrew-tap` only, Contents read and write. **It expires on 2027-03-12.** Renew it
+  before then (same settings) and save it again with
+  `gh secret set HOMEBREW_TAP_TOKEN -R MohammadNaimDahee/realtime-agent-monitor`.
+  A missing or expired token fails the release at the Homebrew job.
+- Recent Homebrew refuses formulae from taps the user has not trusted, so users run
+  `brew trust mohammadnaimdahee/tap` once before `brew install`. The docs say so.
+- To check after a release (needs the tap trusted):
+  `brew install MohammadNaimDahee/tap/fleetperch && fleetperch --version`.
+- `brew audit` flags the description (dist copies the canonical one-liner, which is longer
+  than 80 characters and starts with the name) and the missing `test do` block. Neither
+  matters for a tap. Both matter for homebrew-core, which also requires building from
+  source and a notable project (about 75+ stars); that is a separate formula.
 
 Homebrew downloads formula archives itself and they get no quarantine flag, so Homebrew
 users don't need signing or notarization.
 
-## npm wrapper (`npx fleetperch`)
+## npm wrapper (`npm i -g fleetperch`)
 
-dist's `npm` installer builds a small package whose `postinstall` downloads the right
-prebuilt binary from the GitHub Release (checksum-verified) for macOS, Linux and Windows.
+**Live** as the unscoped package `fleetperch` (account `mdahee`). dist's `npm` installer
+builds a small package whose `postinstall` downloads the right prebuilt archive from the
+GitHub Release for macOS, Linux and Windows. It is in `installers`, so every release
+carries `fleetperch-npm-package.tar.gz`. dist 0.34's npm package does **not** verify a
+checksum of the downloaded archive; it relies on HTTPS to GitHub.
 
-1. **Pick the name** (availability can't be checked offline, so check on npmjs.com):
-   - **`fleetperch`** (recommended): `npx fleetperch`, `npm i -g fleetperch`. No extra config.
-   - **`@fleetperch/cli`**: create the npm organization `fleetperch` first, and set
-     `npm-scope = "@fleetperch"` and `npm-package = "cli"`. Users then run
-     `npx @fleetperch/cli`. Also change `NPM_PACKAGE` in `crates/fleetperch/src/update.rs`.
-2. **Stage 1 (safe, publishes nothing to npm):** add `"npm"` to `installers`. The release
-   gains `fleetperch-npm-package.tar.gz`, and `v-release.yml` does not change. Test it with
-   `npm i -g ./fleetperch-npm-package.tar.gz && fleetperch --version`.
-3. **Stage 2 (publishes):** on npmjs.com create a *granular access token* with read and
-   write access limited to that package (for the very first publish, scope it to "all
-   packages", then narrow it once the package exists). npm caps the lifetime of write
-   tokens, so note the expiry. Save it as `NPM_TOKEN`, add `"npm"` to `publish-jobs`, and run
-   `dist generate`.
-4. Recommend `npm i -g fleetperch` for everyday use. `npx fleetperch` is fine for a
-   one-off look, but agent hooks and the login service record the binary's path, and the
-   npx cache can be cleaned at any time. After `npx fleetperch init`, re-run `init` from a
-   global install.
+**Publishing is manual** (the dist `npm` publish job stays off). After a release:
 
-Later improvement: npm trusted publishing (OIDC, no long-lived token). dist 0.34's npm job
-authenticates with `NPM_TOKEN` only, so it would need a custom publish job.
+```sh
+gh release download vX.Y.Z -p fleetperch-npm-package.tar.gz -D /tmp/fp
+npm publish /tmp/fp/fleetperch-npm-package.tar.gz --access public   # confirms with your passkey
+npm view fleetperch dist-tags.latest                                   # X.Y.Z, after review
+```
+
+- The npm account must have 2FA on (a passkey works; with an authenticator app add
+  `--otp=<code>`), or the publish fails with E403.
+- npm stages new publishes: the version shows as "Validating" on the package's Versions
+  tab and goes live after an automated review, about a minute for 0.3.0. The very first
+  publish also created a placeholder version `0.0.0-stage`.
+- Why not `NPM_TOKEN` in CI: npm is restricting tokens that bypass 2FA (from January
+  2027), so a token-based publish job would break. The durable route is npm trusted
+  publishing (GitHub OIDC, no token), which dist 0.34 doesn't support: it needs a small
+  custom publish job. See "Not set up yet".
+- Recommend `npm i -g fleetperch` for everyday use. `npx fleetperch` is fine for a
+  one-off look, but agent hooks and the login service record the binary's path, and the
+  npx cache can be cleaned at any time. After `npx fleetperch init`, re-run `init` from a
+  global install.
 
 ## winget
 
@@ -153,7 +163,9 @@ Package identifier: `FleetPerch.FleetPerch` (also in `crates/fleetperch/src/upda
 Every release needs a pull request to `microsoft/winget-pkgs`. Microsoft's bots validate it
 and a moderator merges it, usually within a day or two.
 
-**First submission (once):**
+**First submission: done for 0.3.0** (microsoft/winget-pkgs#504719, submitted with komac
+from the fork `MohammadNaimDahee/winget-pkgs`; the maintainer signed Microsoft's CLA on that
+PR, which covers later PRs). The steps, for reference:
 
 ```sh
 packaging/winget/render.sh X.Y.Z          # -> target/winget/manifests/f/FleetPerch/FleetPerch/X.Y.Z/
@@ -193,7 +205,8 @@ the templates (for example add an arm64 build), update them and use `render.sh` 
 
 ## Scoop
 
-`packaging/scoop/fleetperch.json` is a bucket manifest for v0.2.1 with `checkver`
+**Live** in `MohammadNaimDahee/scoop-bucket` (created from the template; nothing to do per
+release). `packaging/scoop/fleetperch.json` is a copy of its manifest (v0.3.0) with `checkver`
 (latest GitHub release) and `autoupdate` (zip URL, checksum from the `.sha256` asset).
 
 1. Create the public repo `MohammadNaimDahee/scoop-bucket` from the template
@@ -303,27 +316,31 @@ release). Then `dist generate`. Users verify with
 
 ## Publishing to crates.io (manual)
 
-`cargo install fleetperch` needs the three crates on crates.io, in dependency order. The
-dashboard is not in git, so copy it into the crate first:
+**Live** since 0.3.0 (`fleetperch-core`, `fleetperch-adapters`, `fleetperch`). Publish every
+release, in dependency order. The dashboard build and the OpenCode plugin files live outside
+the `fleetperch` crate, so the script copies both into it first (`ui-dist/`,
+`opencode-plugin/`, both git-ignored; `build.rs` uses them when the crate is built outside
+the repo):
 
 ```sh
 scripts/package-crate.sh                       # builds ui/ and copies it to crates/fleetperch/ui-dist
 cargo package -p fleetperch-core -p fleetperch-adapters -p fleetperch --allow-dirty --no-verify   # dry check
 cargo publish -p fleetperch-core
 cargo publish -p fleetperch-adapters
-cargo publish -p fleetperch --allow-dirty      # ui-dist/ is untracked on purpose
-rm -rf crates/fleetperch/ui-dist
+cargo publish -p fleetperch --allow-dirty      # ui-dist/ and opencode-plugin/ are untracked on purpose
+rm -rf crates/fleetperch/ui-dist crates/fleetperch/opencode-plugin
 ```
 
-Run `cargo login` once with a crates.io API token (scopes: publish-new, publish-update;
+Don't pass `--no-verify` to the real `cargo publish`: the verify step builds the packaged
+crate and is what catches files that live outside it. `cargo login` is already done on the
+maintainer's Mac; on another machine, run it once with a crates.io API token (scopes: publish-new, publish-update;
 limit it to the `fleetperch*` crates once they exist). The workspace `version` and the
 `version` on the two path dependencies in the root `Cargo.toml` must match the release.
-Check first that the three names are still free on crates.io. A published version can be
-yanked but never replaced.
+A published version can be yanked but never replaced.
 
 ## Not set up yet
 
 - musl Linux builds (add `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` to `targets`)
 - Windows arm64 build (`aarch64-pc-windows-msvc`; dist's Windows signing covers x64 only)
 - Automated winget PRs (a custom publish job running `komac update --submit` with a PAT secret)
-- npm trusted publishing (OIDC) instead of `NPM_TOKEN`
+- npm trusted publishing (OIDC): a custom publish job, so npm no longer needs a manual publish

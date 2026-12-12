@@ -1,6 +1,6 @@
 ---
 title: "Getting started: install and first run"
-description: "Install FleetPerch with one command (or build it from source), start the local dashboard on 127.0.0.1:7420, add optional Claude Code hooks with fleetperch init and remove them again."
+description: "Install FleetPerch with one command, Homebrew, npm, Cargo, Scoop or winget (or build it from source), start the local dashboard on 127.0.0.1:7420, add optional Claude Code hooks with fleetperch init and remove them again."
 howto: true
 llmsSection: Docs
 order: 2
@@ -22,6 +22,18 @@ Windows (PowerShell):
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/latest/download/fleetperch-installer.ps1 | iex"
 ```
 
+With a package manager:
+
+| | Install | Upgrade |
+| --- | --- | --- |
+| Homebrew (macOS, Linux) | `brew trust mohammadnaimdahee/tap`, then `brew install MohammadNaimDahee/tap/fleetperch` | `brew upgrade fleetperch` |
+| npm (any OS with Node 14.18+) | `npm i -g fleetperch` | `npm i -g fleetperch@latest` |
+| Cargo (builds from source) | `cargo install fleetperch --locked` | the same command |
+| Scoop (Windows) | `scoop bucket add fleetperch https://github.com/MohammadNaimDahee/scoop-bucket`, then `scoop install fleetperch/fleetperch` | `scoop update fleetperch` |
+| winget (Windows) | `winget install FleetPerch.FleetPerch` (once Microsoft approves the listing) | `winget upgrade --id FleetPerch.FleetPerch` |
+
+Homebrew asks you to trust a tap that is not part of Homebrew itself, once.
+
 Then start it in the background and open the dashboard:
 
 ```sh
@@ -31,7 +43,7 @@ fleetperch open
 
 `fleetperch open` opens the dashboard signed in. The sign-in is kept by your browser, so after the first time you can bookmark `http://127.0.0.1:7420` and open it directly. A browser that is not signed in shows "Open FleetPerch with `fleetperch open`" and no data ([why](/docs/privacy-security/#how-is-the-local-server-protected)).
 
-Later, `fleetperch update` installs the newest release and restarts it. Homebrew, winget and scoop are planned.
+Later, `fleetperch update` installs the newest release and restarts it. If a package manager installed FleetPerch, it prints that package manager's upgrade command instead.
 
 ## Or build from source
 

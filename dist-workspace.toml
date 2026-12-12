@@ -13,8 +13,12 @@ ci = "github"
 tag-namespace = "v"
 # On pull requests, only run `dist plan` (builds and publishes nothing)
 pr-run-mode = "plan"
-# Installers to build. Homebrew is off until the tap exists (see below and RELEASING.md).
-installers = ["shell", "powershell"]
+# Installers to build. The npm package is attached to each release; publishing it to the
+# registry is manual for now (see RELEASING.md: npm restricts 2FA-bypassing tokens).
+installers = ["shell", "powershell", "homebrew", "npm"]
+# Homebrew tap that the publish-homebrew-formula job commits to (secret HOMEBREW_TAP_TOKEN).
+tap = "MohammadNaimDahee/homebrew-tap"
+publish-jobs = ["homebrew"]
 # Target platforms to build for
 targets = [
     "aarch64-apple-darwin",
@@ -58,7 +62,7 @@ github-build-setup = "../build-setup.yml"
 #   publish-jobs = ["homebrew", "npm", "./notarize-macos"]
 # ===========================================================================
 
-# --- Homebrew (disabled) ---------------------------------------------------
+# --- Homebrew (ENABLED above; kept for reference) ---------------------------------------------------
 # Needs: the public repo MohammadNaimDahee/homebrew-tap, and the repo secret
 # HOMEBREW_TAP_TOKEN (fine-grained PAT, Contents: read and write on the tap only).
 # Adds fleetperch.rb to the release and a `publish-homebrew-formula` job that
@@ -67,7 +71,8 @@ github-build-setup = "../build-setup.yml"
 #   tap = "MohammadNaimDahee/homebrew-tap"
 #   publish-jobs = ["homebrew"]
 
-# --- npm wrapper (disabled) ------------------------------------------------
+# --- npm wrapper (package built above; registry publish job disabled) -------
+# The package name "fleetperch" (option A) is taken by us and published by hand.
 # DECISION NEEDED: the package name (availability can't be checked offline).
 #   A) unscoped "fleetperch" (recommended): `npx fleetperch`, `npm i -g fleetperch`.
 #      Leave npm-scope unset; npm-package defaults to the crate name.

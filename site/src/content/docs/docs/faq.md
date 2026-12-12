@@ -30,7 +30,7 @@ It is in early development (v0.2). Claude Code and Codex CLI work end to end: li
 
 ### How do I install FleetPerch?
 
-With one command: a `curl | sh` installer on macOS and Linux, or a PowerShell one-liner on Windows; see [Getting started](/docs/getting-started/). `fleetperch update` installs newer releases. Homebrew, winget and scoop are planned.
+With one command: a `curl | sh` installer on macOS and Linux, or a PowerShell one-liner on Windows; see [Getting started](/docs/getting-started/). It is also on Homebrew (`brew install MohammadNaimDahee/tap/fleetperch`), npm (`npm i -g fleetperch`), crates.io (`cargo install fleetperch --locked`) and Scoop, with winget pending approval. `fleetperch update` installs newer releases.
 
 ### Does FleetPerch need an account or an API key?
 

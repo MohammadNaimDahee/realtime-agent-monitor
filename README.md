@@ -84,16 +84,28 @@ Windows (PowerShell):
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/latest/download/fleetperch-installer.ps1 | iex"
 ```
 
+With a package manager:
+
+| | Install | Upgrade |
+| --- | --- | --- |
+| Homebrew (macOS, Linux) | `brew trust mohammadnaimdahee/tap`, then `brew install MohammadNaimDahee/tap/fleetperch` | `brew upgrade fleetperch` |
+| npm (any OS with Node 14.18+) | `npm i -g fleetperch` | `npm i -g fleetperch@latest` |
+| Cargo (builds from source) | `cargo install fleetperch --locked` | the same command |
+| Scoop (Windows) | `scoop bucket add fleetperch https://github.com/MohammadNaimDahee/scoop-bucket`, then `scoop install fleetperch/fleetperch` | `scoop update fleetperch` |
+| winget (Windows) | `winget install FleetPerch.FleetPerch` (once Microsoft approves the listing) | `winget upgrade --id FleetPerch.FleetPerch` |
+
+Homebrew asks you to trust a tap that is not part of Homebrew itself, once.
+
 Then:
 
 ```sh
 fleetperch start -d   # runs in the background: http://127.0.0.1:7420
 fleetperch open       # opens the dashboard signed in (after that, a bookmark works too)
 fleetperch init       # optional: Claude Code, Copilot CLI and Cursor hooks, OpenCode plugin (asks first)
-fleetperch update     # later: install the newest release
+fleetperch update     # later: install the newest release (or prints your package manager's upgrade command)
 ```
 
-Prebuilt for macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and Windows (x86_64). Homebrew, winget and scoop are planned.
+Prebuilt for macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and Windows (x86_64).
 
 ## Try it from source
 

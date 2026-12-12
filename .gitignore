@@ -8,3 +8,11 @@ ui/dist/
 !ui/dist/.gitkeep
 *.tsbuildinfo
 crates/fleetperch/ui-dist/
+crates/fleetperch/opencode-plugin/
+
+# Local secrets
+.env
+.env.*
+!.env.example
+*recovery_codes*
+*recovery-codes*

@@ -2,35 +2,35 @@
 #
 # Once Homebrew publishing is switched on in dist-workspace.toml, dist generates this
 # file for every release and the `publish-homebrew-formula` job commits it to the tap.
-# This copy is only for seeding the tap by hand (for example to offer v0.2.1 before the
+# This copy is only for seeding the tap by hand (for example to offer v0.3.0 before the
 # first automated release). It mirrors what dist 0.34 generates, so the first automated
 # commit changes only the version and checksums.
 #
-# To refresh it for another release, replace every 0.2.1 and the four sha256 values
+# To refresh it for another release, replace every 0.3.0 and the four sha256 values
 # with the lines from that release's sha256.sum:
 #   gh release download vX.Y.Z -p sha256.sum -O -
 class Fleetperch < Formula
   desc "FleetPerch: open-source, local-first real-time monitor and dashboard for AI coding agents: Claude Code, Codex, OpenCode, GitHub Copilot."
-  homepage "https://fleetperch.com"
-  version "0.2.1"
+  homepage "https://mohammadnaimdahee.github.io/realtime-agent-monitor/"
+  version "0.3.0"
   if OS.mac?
     if Hardware::CPU.arm?
-      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.2.1/fleetperch-aarch64-apple-darwin.tar.xz"
-      sha256 "57fbff0e68e0dc71c603ecc81f474575476fa3d36db9c71862292c87e832a48c"
+      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.3.0/fleetperch-aarch64-apple-darwin.tar.xz"
+      sha256 "b5db6193aa89c2bcd93782210977f050dbf31d442b146219b8aea493de0ed8c7"
     end
     if Hardware::CPU.intel?
-      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.2.1/fleetperch-x86_64-apple-darwin.tar.xz"
-      sha256 "69c238c8aee2840efa7972c93ca836caee47a8ef80c782f10889fafee63a76cf"
+      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.3.0/fleetperch-x86_64-apple-darwin.tar.xz"
+      sha256 "d837811b34b7330dc7e0022cfcb8af13b0aca6b519ef534ceb0c5211fc72306c"
     end
   end
   if OS.linux?
     if Hardware::CPU.arm?
-      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.2.1/fleetperch-aarch64-unknown-linux-gnu.tar.xz"
-      sha256 "000d9a80e1da08f7afb3e53ac44a7403cef630e62c6cce98746cc7549b981f2a"
+      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.3.0/fleetperch-aarch64-unknown-linux-gnu.tar.xz"
+      sha256 "e9c98d234c6316cb792bef1ea24461b72436974f6764f39e25b790f046e5efd2"
     end
     if Hardware::CPU.intel?
-      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.2.1/fleetperch-x86_64-unknown-linux-gnu.tar.xz"
-      sha256 "fea4aa03277778fe8440a8e0eca8c834eac253c749e80fb2eef8c2198a24cb98"
+      url "https://github.com/MohammadNaimDahee/realtime-agent-monitor/releases/download/v0.3.0/fleetperch-x86_64-unknown-linux-gnu.tar.xz"
+      sha256 "a5aab4afaf85ea7d392440d28f16c6da8747111c12091eda72d0fda7c73b544a"
     end
   end
   license "MIT"

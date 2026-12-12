@@ -19,11 +19,11 @@ const ENTRY: &str = "index.js";
 const FILES: &[(&str, &str)] = &[
     (
         "forwarder.js",
-        include_str!("../../../integrations/opencode-plugin/forwarder.js"),
+        include_str!(concat!(env!("FLEETPERCH_OPENCODE_PLUGIN"), "/forwarder.js")),
     ),
     (
         ENTRY,
-        include_str!("../../../integrations/opencode-plugin/index.js"),
+        include_str!(concat!(env!("FLEETPERCH_OPENCODE_PLUGIN"), "/index.js")),
     ),
 ];
 
