@@ -2,7 +2,9 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.0 - 2026-12-13
+
+Try it without connecting anything: `fleetperch demo`.
 
 ### Added
 
