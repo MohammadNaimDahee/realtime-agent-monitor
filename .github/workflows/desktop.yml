@@ -254,10 +254,20 @@ jobs:
 
       - name: Check the macOS signature
         if: runner.os == 'macOS'
+        # Tauri removes the loose .app when only the .dmg is bundled, so check the
+        # app inside the .dmg: that is the copy people download.
         run: |
-          app=$(find "desktop/target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)
+          set -euo pipefail
+          dmg=$(find "desktop/target/$TARGET/release/bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+          test -n "$dmg"
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+          trap 'hdiutil detach "$mnt" -quiet || true' EXIT
+          app=$(find "$mnt" -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier|flags'
+          "$app/Contents/MacOS/fleetperch" --version
 
       - name: Collect installers
         run: |
