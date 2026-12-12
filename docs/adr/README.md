@@ -15,3 +15,4 @@ the next number and mark the old one "Superseded by NNNN".
 | [0007](0007-opencode-plugin-and-readonly-db-import.md) | OpenCode through a plugin plus a read-only database import | Accepted |
 | [0008](0008-cursor-observe-only-hooks-and-aider-project-logs.md) | Cursor through observe-only hooks; Aider through per-project history files | Accepted |
 | [0009](0009-dashboard-cookie-auth.md) | Authenticate every data request; the dashboard signs in with a one-time link and a cookie | Accepted |
+| [0010](0010-phone-access.md) | Phone access: opt-in TLS listener on the local network, QR pairing, per-device keys | Proposed |
