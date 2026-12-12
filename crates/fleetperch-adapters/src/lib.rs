@@ -92,9 +92,18 @@ pub trait Adapter: Send + Sync {
     }
 }
 
-/// All built-in adapters.
+/// When set, `all()` returns only these adapters for the rest of the process.
+static ONLY: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
+/// Limit `all()` to the adapters with these ids, for the rest of this process. `fleetperch demo`
+/// uses it so a demo monitor reads only its own sample logs, never the user's real agents.
+pub fn restrict_to(ids: &[&'static str]) {
+    let _ = ONLY.set(ids.to_vec());
+}
+
+/// All built-in adapters (or only those passed to `restrict_to`).
 pub fn all() -> Vec<Box<dyn Adapter>> {
-    vec![
+    let all: Vec<Box<dyn Adapter>> = vec![
         Box::new(claude_code::ClaudeCode::default()),
         Box::new(codex::Codex::default()),
         Box::new(copilot::Copilot::default()),
@@ -102,7 +111,11 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(gemini::Gemini::default()),
         Box::new(cursor::Cursor),
         Box::new(aider::Aider),
-    ]
+    ];
+    match ONLY.get() {
+        Some(only) => all.into_iter().filter(|a| only.contains(&a.id())).collect(),
+        None => all,
+    }
 }
 
 pub fn by_id(id: &str) -> Option<Box<dyn Adapter>> {

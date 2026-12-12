@@ -2,6 +2,13 @@
 
 All notable changes to FleetPerch are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **Demo mode.** `fleetperch demo` opens a dashboard full of made-up Claude Code and Codex sessions, in a separate monitor with its own temporary folder and port. It never reads your real agents, hooks, settings or history, sends no notifications, and deletes its files when you press Ctrl-C.
+- **Getting started panel.** Until the first session is recorded, the overview shows which agents FleetPerch found on this machine, how to add the hooks (`fleetperch init`) and how to try the demo.
+
 ## 0.3.0 - 2026-12-11
 
 Run `fleetperch init` after updating to add the new agents' hooks, then open the dashboard once with `fleetperch open`.

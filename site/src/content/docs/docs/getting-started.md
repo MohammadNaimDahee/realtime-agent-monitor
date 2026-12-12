@@ -121,13 +121,15 @@ cargo run --release -p fleetperch -- uninstall
 
 ## How do I try it without my own sessions?
 
-The repository ships a generator for fictional demo data:
+Run the demo:
 
 ```sh
-python3 scripts/demo/generate.py /tmp/fp-demo
-CLAUDE_CONFIG_DIR=/tmp/fp-demo/claude CODEX_HOME=/tmp/fp-demo/codex \
-  cargo run --release -p fleetperch -- start --data-dir /tmp/fp-demo/data --port 7498
+fleetperch demo
 ```
+
+It opens a dashboard full of made-up Claude Code and Codex sessions: approvals, risky commands, subagents, a loop and token usage. The demo is a separate monitor with its own temporary folder and port. It never reads your real agents, never touches your hooks, settings or history, and sends no notifications. Press Ctrl-C to stop it; its files are then deleted. `--port` picks the port, `--no-open` prints a one-time sign-in link instead of opening the browser.
+
+When nothing has been recorded yet, the dashboard's overview also shows which agents FleetPerch found on your machine and what to run next.
 
 ## Other commands
 

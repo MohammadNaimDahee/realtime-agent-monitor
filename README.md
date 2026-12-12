@@ -104,6 +104,7 @@ Then:
 fleetperch start -d   # runs in the background: http://127.0.0.1:7420
 fleetperch open       # opens the dashboard signed in (after that, a bookmark works too)
 fleetperch init       # optional: Claude Code, Copilot CLI and Cursor hooks, OpenCode plugin (asks first)
+fleetperch demo       # or first look around: made-up sessions in a separate monitor (Ctrl-C stops it)
 fleetperch update     # later: install the newest release (or prints your package manager's upgrade command)
 ```
 
@@ -132,6 +133,7 @@ Other commands:
 | Command | What it does |
 |---|---|
 | `fleetperch start -d` | Run in the background (log: `~/.fleetperch/daemon.log`) |
+| `fleetperch demo` | Try the dashboard on made-up sessions in a separate monitor that never reads your real agents or data (Ctrl-C stops it and deletes its files) |
 | `fleetperch open` | Open the dashboard in your browser, signed in (`--print` prints the one-time link). Afterwards a bookmark of `http://127.0.0.1:7420` works on its own |
 | `fleetperch stop` / `restart` | Stop or restart the background monitor |
 | `fleetperch update` | Install the latest release and restart (asks first; `--check` only looks) |

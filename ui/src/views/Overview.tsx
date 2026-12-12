@@ -8,6 +8,7 @@ import { alertHref, useNow } from "../hooks";
 import { BarList, Heatmap, Legend, Sparkline, StackedColumns, type Column, type Series } from "../components/charts";
 import { AgentDot, AgentMark, Button, Card, CardHeader, ContextRing, cx, Empty, Segmented, SeverityIcon, Skeleton, Stat, StatusPill, Tag } from "../components/ui";
 import { KindIcon } from "../components/EventView";
+import { GetStarted } from "../components/GetStarted";
 
 const H = 3_600_000;
 
@@ -55,6 +56,8 @@ export function Overview({ onOpen, onInbox, onSessions }: { onOpen: (id: string)
             <p className="mt-0.5 text-sm text-fg-3">What your AI coding agents are doing on this machine, right now.</p>
           </div>
         </div>
+
+        {!sessions.isLoading && !sessions.isError && list.length === 0 && <GetStarted />}
 
         {/* KPI row */}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">

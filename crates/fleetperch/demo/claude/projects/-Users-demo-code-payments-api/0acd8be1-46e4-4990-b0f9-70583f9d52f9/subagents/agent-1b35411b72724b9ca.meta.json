@@ -1,0 +1,1 @@
+{"agentType": "code-reviewer", "isBuiltIn": false, "description": "Review the idempotency change", "toolUseId": "toolu_6ea330a1a66d48b591a4c0", "spawnDepth": 1, "model": "claude-haiku-5-5", "finished": true}

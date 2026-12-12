@@ -3,6 +3,7 @@
 mod approvals;
 mod auth;
 mod daemon;
+mod demo;
 mod desktop_notify;
 mod doctor;
 mod export;
@@ -62,6 +63,16 @@ enum Command {
         /// Run in the background, independent of this terminal.
         #[arg(long, short = 'd')]
         detach: bool,
+    },
+    /// Try the dashboard on made-up sessions, in a separate monitor that never reads your
+    /// real agents or data (Ctrl-C stops it and deletes its files).
+    Demo {
+        /// Port for the demo dashboard (default: any free port).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Don't open the browser.
+        #[arg(long)]
+        no_open: bool,
     },
     /// Open the dashboard in your browser, signed in (works once the monitor is running).
     Open {
@@ -244,6 +255,7 @@ fn main() -> Result<()> {
                 !no_notify,
             ))
         }
+        Command::Demo { port, no_open } => demo::run(port, !no_open),
         Command::Open { print } => open_dashboard(cli.data_dir.as_ref(), print),
         Command::Import { days } => import(cli.data_dir, days),
         Command::Init { check: true, .. } => init::check(),
@@ -449,7 +461,8 @@ async fn poll_project_logs(state: server::Shared, import_days: u64) {
 /// Import recent OpenCode history from its database once, at startup (read-only).
 async fn import_opencode(state: &server::Shared, import_days: u64) {
     use fleetperch_adapters::opencode::{OpenCode, ID};
-    if !state.monitored(ID) {
+    // Also skipped when the adapter isn't running at all (`fleetperch demo`).
+    if !state.monitored(ID) || !state.adapters.iter().any(|a| a.id() == ID) {
         return;
     }
     let Some(db) = OpenCode::default().database() else {
@@ -587,6 +600,19 @@ async fn start(
     import_days: u64,
     notify_enabled: bool,
 ) -> Result<()> {
+    start_with(data_dir, port, open, import_days, notify_enabled, false).await
+}
+
+/// `start`, optionally printing a one-time sign-in link when the browser isn't opened (the demo:
+/// `fleetperch open` there would open the user's real monitor, not the demo).
+async fn start_with(
+    data_dir: Option<PathBuf>,
+    port: u16,
+    open: bool,
+    import_days: u64,
+    notify_enabled: bool,
+    print_sign_in_link: bool,
+) -> Result<()> {
     let (dir, store) = open_store(data_dir.as_ref())?;
     let token = paths::load_or_create_token(&dir)?;
     let ui_secret = paths::load_or_create_ui_secret(&dir)?;
@@ -637,6 +663,13 @@ async fn start(
         match state.nonces.issue() {
             Ok(nonce) => open_browser(&format!("http://127.0.0.1:{port}/auth?k={nonce}")),
             Err(e) => tracing::warn!("cannot open the dashboard: {e:#}"),
+        }
+    } else if print_sign_in_link {
+        match state.nonces.issue() {
+            Ok(nonce) => println!(
+                "Open the dashboard (one-time link, valid for 2 minutes): http://127.0.0.1:{port}/auth?k={nonce}"
+            ),
+            Err(e) => tracing::warn!("cannot create a sign-in link: {e:#}"),
         }
     } else {
         println!("Open the dashboard with `{} open`.", brand::BIN);

@@ -13,6 +13,7 @@ FleetPerch is one program, `fleetperch`. Run `fleetperch --help` (or `fleetperch
 |---|---|
 | `fleetperch start [-d]` | Start the monitor and open the dashboard at `http://127.0.0.1:7420`, signed in. `-d` runs it in the background without opening a browser. |
 | `fleetperch open` | Open the dashboard in your browser, signed in. `--print` prints the one-time link instead (below). |
+| `fleetperch demo` | Try the dashboard on made-up sessions, in a separate monitor that never reads your real agents or data. Ctrl-C stops it and deletes its files. |
 | `fleetperch stop` / `restart` | Stop or restart the background monitor. |
 | `fleetperch status` | Show whether the monitor is running and which agents are detected. |
 | `fleetperch init` / `uninstall` | Add or remove the optional agent hooks (asks first, backs up your settings). |
