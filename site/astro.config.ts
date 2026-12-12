@@ -2,8 +2,9 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { NAME, REPO_URL, TAGLINE } from './src/consts';
 
-const SITE = 'https://mohammadnaimdahee.github.io';
-const BASE = '/realtime-agent-monitor';
+const SITE = 'https://fleetperch.com';
+// '' at the domain root. To serve under a sub-path again, set it to e.g. '/docs-preview'.
+const BASE = '';
 
 /** Docs are written with site-relative links (`/docs/faq/`); prefix them with BASE. */
 function prefixBase() {
@@ -18,12 +19,12 @@ function prefixBase() {
 }
 
 export default defineConfig({
-  // Served by GitHub Pages under /<repo>/ until a domain is registered. With a domain: set
-  // SITE to it, BASE to '/', and add public/CNAME. Canonical URLs, the sitemap, robots.txt,
+  // Served by Render (static site "fleetperch") at https://fleetperch.com. The old GitHub Pages address
+  // redirects here (.github/workflows/site.yml). Canonical URLs, the sitemap, robots.txt,
   // llms.txt, llms-full.txt, Open Graph tags and JSON-LD all derive from these two values.
   site: SITE,
-  base: BASE,
-  markdown: { rehypePlugins: [prefixBase] },
+  base: BASE || '/',
+  markdown: { rehypePlugins: BASE ? [prefixBase] : [] },
   trailingSlash: 'ignore',
   integrations: [
     starlight({

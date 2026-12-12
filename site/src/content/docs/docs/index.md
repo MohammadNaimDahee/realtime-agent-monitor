@@ -9,7 +9,7 @@ order: 1
 
 FleetPerch runs on your own machine and shows what every AI coding agent is doing as it happens: what it was asked, what it answered, the tools and shell commands it runs, the files it edits, its subagents and its token usage. Above all, it shows **what needs your attention now**: an agent waiting for approval, a finished turn, an error, a risky command, a read of a secrets file, or a loop.
 
-:::caution[Status: early development (v0.2)]
+:::caution[Status: early development (v0.3)]
 Claude Code, Codex CLI, OpenCode and GitHub Copilot CLI work end to end. Support for Gemini CLI, Cursor and Aider is new, plus an OpenTelemetry receiver for any agent. [Install it with one command](/docs/getting-started/).
 :::
 

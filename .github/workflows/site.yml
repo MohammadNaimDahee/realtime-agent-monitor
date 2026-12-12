@@ -1,4 +1,7 @@
-# Builds the Astro + Starlight site in site/ and publishes it to GitHub Pages.
+# The site itself is served by Render at https://fleetperch.com (static site "fleetperch",
+# auto-deploys from main). This workflow checks the site and keeps the old GitHub Pages
+# address (mohammadnaimdahee.github.io/realtime-agent-monitor/) working: every page there is
+# a redirect to the same path on fleetperch.com, with a canonical link and noindex.
 name: Site
 
 on:
@@ -35,9 +38,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
+      - name: Turn every page into a redirect to fleetperch.com
+        run: |
+          out="$GITHUB_WORKSPACE/pages-redirect"
+          cd dist
+          find . -name '*.html' | while read -r f; do
+            p="${f#.}"; p="${p%index.html}"
+            [ "$f" = ./404.html ] && p=/
+            u="https://fleetperch.com$p"
+            mkdir -p "$out/$(dirname "$f")"
+            printf '<!doctype html><html lang="en"><meta charset="utf-8"><title>FleetPerch has moved</title><link rel="canonical" href="%s"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0; url=%s"><p>FleetPerch has moved to <a href="%s">%s</a>.</p></html>\n' "$u" "$u" "$u" "$u" > "$out/$f"
+          done
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site/dist
+          path: pages-redirect
 
   deploy:
     needs: build

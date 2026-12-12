@@ -24,7 +24,7 @@ Yes. It is free and open source under the MIT license. The code is on [GitHub](h
 
 ### Is FleetPerch ready to use?
 
-It is in early development (v0.2). Claude Code and Codex CLI work end to end: live timeline, attention inbox, approvals, search and token usage. Prebuilt releases exist for macOS, Linux and Windows; see [Getting started](/docs/getting-started/).
+It is in early development (v0.3). Claude Code and Codex CLI work end to end: live timeline, attention inbox, approvals, search and token usage. Prebuilt releases exist for macOS, Linux and Windows; see [Getting started](/docs/getting-started/).
 
 ## Setup
 
